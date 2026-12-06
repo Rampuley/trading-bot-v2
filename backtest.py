@@ -19,7 +19,15 @@ import pandas as pd
 
 import data
 import indicators as ind
-from risk import RiskGuard, floor_to_step, position_size, update_chandelier_trail
+import mtf_screener as mtf
+from risk import (
+    RiskGuard,
+    calc_roe_pct,
+    choose_leverage_and_size,
+    floor_to_step,
+    position_size,
+    update_chandelier_trail,
+)
 from strategies import STRATEGIES, resolve_exits
 
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -237,6 +245,146 @@ def run_backtest(cfg, strategy_name, frames, start, end):
 
 
 # ---------------------------------------------------------------------------
+# Mesin Backtest MTF (30m/45m/1h/4h Screening -> 5m Entry -> ROE Exits)
+# ---------------------------------------------------------------------------
+def run_mtf_5m_backtest(cfg, frames_5m, start, end):
+    scr_cfg = cfg.get("screening", {})
+    risk_cfg = cfg["risk"]
+    roe_cfg = cfg["roe_exits"]
+    cost = cfg["costs"]
+    early_roe = float(roe_cfg.get("early_invalid_roe_pct", 15.0))
+    be_roe = float(roe_cfg.get("lock_breakeven_at_roe_pct", 18.0))
+
+    start_ts = pd.Timestamp(start, tz="UTC")
+    end_ts = pd.Timestamp(end, tz="UTC") + pd.Timedelta(days=1)
+
+    rows = {}
+    for sym, df in frames_5m.items():
+        tbl = mtf.prepare_mtf_5m_table(
+            df,
+            min_screen_score=float(scr_cfg.get("min_screen_score", 58.0)),
+            min_aligned_tfs=int(scr_cfg.get("min_aligned_tfs", 3)),
+        )
+        merged = pd.concat([df, tbl], axis=1)
+        merged = merged[(merged.index >= start_ts) & (merged.index < end_ts)]
+        rows[sym] = merged.to_dict("index")
+
+    timeline = sorted(set().union(*[set(r.keys()) for r in rows.values()]))
+    equity = float(cfg["backtest"]["initial_equity"])
+    guard = RiskGuard(risk_cfg["daily_loss_limit_r"], risk_cfg["max_consecutive_losses"])
+    positions, pending, trades, curve = {}, {}, [], []
+
+    for idx_t, t in enumerate(timeline):
+        day = t.strftime("%Y-%m-%d")
+
+        # 1) Eksekusi kandidat terbaik dari close candle 5m sebelumnya pada OPEN candle ini
+        if pending:
+            ordered = sorted(pending.items(), key=lambda kv: kv[1]["score"], reverse=True)
+            pending.clear()
+            for sym, p in ordered:
+                row = rows[sym].get(t)
+                if row is None or sym in positions:
+                    continue
+                if len(positions) >= risk_cfg["max_open_positions"] or not guard.can_open(day):
+                    break
+                side = p["side"]
+                entry = row["open"] * (1 + cost["slippage_pct"] / 100.0 * side)
+                stop = p["stop"]
+                if (entry - stop) * side <= 0:
+                    continue
+                plan = choose_leverage_and_size(
+                    equity, entry, stop, cfg["symbols"][sym], risk_cfg, roe_cfg, score=p["score"]
+                )
+                if plan is None:
+                    continue
+                qty, lev = plan["qty"], plan["leverage"]
+                target_roe = plan["target_roe_pct"]
+                target = entry * (1 + side * (target_roe / 100.0) / lev)
+                fee = entry * qty * cost["taker_fee_pct"] / 100.0
+                equity -= fee
+                positions[sym] = {
+                    "symbol": sym, "side": side, "setup": p["setup"], "leverage": lev,
+                    "margin_used": plan["margin_used"], "entry": entry, "stop": stop,
+                    "initial_stop": stop, "target": target, "target_roe_pct": target_roe,
+                    "qty": qty, "initial_qty": qty, "risk_amount": max(plan["risk_usdt"], 0.05),
+                    "open_time": t, "realized": -fee, "be_locked": False,
+                }
+
+        # 2) Kelola posisi terbuka pada bar 5m ini
+        for sym in list(positions.keys()):
+            row = rows[sym].get(t)
+            if row is None:
+                continue
+            pos = positions[sym]
+            side = pos["side"]
+            o, h, l, c = row["open"], row["high"], row["low"], row["close"]
+
+            stop_hit = l <= pos["stop"] if side == 1 else h >= pos["stop"]
+            tp_hit = h >= pos["target"] if side == 1 else l <= pos["target"]
+            close_reason = None
+            exit_px = None
+
+            if stop_hit:
+                gapped = o < pos["stop"] if side == 1 else o > pos["stop"]
+                exit_px = o if gapped else pos["stop"]
+                close_reason = "breakeven_lock" if pos["be_locked"] else "stop_loss"
+            elif tp_hit:
+                exit_px = pos["target"]
+                close_reason = f"target_{pos['target_roe_pct']:.0f}pct_roe"
+            else:
+                roe_now = calc_roe_pct(pos["entry"], c, pos["qty"], side, pos["leverage"])
+                invalidated = bool(row["inv_long"]) if side == 1 else bool(row["inv_short"])
+                if roe_now >= early_roe and invalidated:
+                    exit_px = c
+                    close_reason = f"invalidated_at_{roe_now:.1f}pct_roe"
+                elif roe_now >= be_roe and not pos["be_locked"]:
+                    pos["stop"] = pos["entry"] * (1 + side * 0.0012)
+                    pos["be_locked"] = True
+
+            if close_reason is not None:
+                delta = _exit_fill(pos, exit_px, pos["qty"], cost)
+                fund = funding_cost(pos, t, cost)
+                net_delta = delta - fund
+                equity += net_delta
+                pos["realized"] += net_delta
+                r_mult = pos["realized"] / pos["risk_amount"]
+                roe_realized = pos["realized"] / pos["margin_used"] * 100.0
+                guard.on_trade_closed(r_mult, day)
+                trades.append({
+                    "symbol": sym, "side": "LONG" if side == 1 else "SHORT",
+                    "setup": pos["setup"], "leverage": pos["leverage"],
+                    "margin_usdt": round(pos["margin_used"], 2),
+                    "open_time": pos["open_time"], "close_time": t,
+                    "entry": round(pos["entry"], 6), "stop": round(pos["initial_stop"], 6),
+                    "target": round(pos["target"], 6), "qty": pos["initial_qty"],
+                    "reason": close_reason, "roe_pct": round(roe_realized, 2),
+                    "pnl": round(pos["realized"], 4), "r": round(r_mult, 3),
+                    "equity": round(equity, 2),
+                })
+                del positions[sym]
+
+        # 3) Kumpulkan sinyal baru dari close candle 5m ini
+        for sym in rows:
+            if sym in positions:
+                continue
+            row = rows[sym].get(t)
+            if row is not None and row["signal"] != 0 and pd.notna(row["stop"]):
+                pending[sym] = {
+                    "side": int(row["signal"]), "setup": row["setup"],
+                    "stop": float(row["stop"]), "score": float(row["score"]),
+                }
+
+        if idx_t % 12 == 0 or idx_t == len(timeline) - 1:
+            unreal = sum(
+                (rows[s][t]["close"] - p["entry"]) * p["qty"] * p["side"]
+                for s, p in positions.items() if t in rows[s]
+            )
+            curve.append((t, equity + unreal))
+
+    return pd.DataFrame(trades), pd.Series([v for _, v in curve], index=[k for k, _ in curve], name="mtf_auto")
+
+
+# ---------------------------------------------------------------------------
 # Statistik
 # ---------------------------------------------------------------------------
 def summarize(trades, curve=None, initial=None):
@@ -270,29 +418,55 @@ def summarize(trades, curve=None, initial=None):
 
 def main():
     parser = argparse.ArgumentParser(description="Backtest strategi trading bot v2")
-    parser.add_argument("--strategy", choices=list(STRATEGIES), help="default: semua strategi")
+    parser.add_argument("--mode", choices=["mtf", "4h"], default="mtf", help="mtf (5m + 30m/45m/1h/4h) atau 4h klasik")
+    parser.add_argument("--strategy", choices=list(STRATEGIES), help="khusus --mode 4h: satu strategi saja")
     parser.add_argument("--start")
     parser.add_argument("--end")
-    parser.add_argument("--timeframe", choices=["1h", "4h"], help="timpa timeframe di config")
-    parser.add_argument("--no-partial", action="store_true", help="tanpa partial TP / breakeven")
+    parser.add_argument("--timeframe", choices=["1h", "4h"], help="khusus --mode 4h: timpa timeframe")
+    parser.add_argument("--no-partial", action="store_true", help="khusus --mode 4h: tanpa partial TP")
     args = parser.parse_args()
 
     cfg = load_config()
+    os.makedirs(RESULTS_DIR, exist_ok=True)
+
+    if args.mode == "mtf" and not args.strategy:
+        bt = cfg["backtest"]
+        start = args.start or bt["start"]
+        end = args.end or bt["end"]
+        initial = float(bt["initial_equity"])
+        warmup_start = (pd.Timestamp(start) - pd.Timedelta(days=14)).strftime("%Y-%m-%d")
+        symbols = ["BTCUSDT", "ETHUSDT", "SOLUSDT"]
+        print(f"Memuat data 5m {symbols} {warmup_start}..{end} untuk MTF Screening (30m/45m/1h/4h)...")
+        frames_5m = {s: data.load_klines(s, "5m", warmup_start, end) for s in symbols}
+        trades, curve = run_mtf_5m_backtest(cfg, frames_5m, start, end)
+        trades.to_csv(os.path.join(RESULTS_DIR, "trades_mtf_auto.csv"), index=False)
+        stats = summarize(trades, curve, initial)
+        print(f"\n=== HASIL BACKTEST MTF (30m/45m/1h/4h -> Entry 5m | Margin Maks $5 | Lev Maks 35x) ===")
+        print(f"Periode: {start} s/d {end} | Modal Awal: ${initial:,.2f} | Akhir: ${curve.iloc[-1] if len(curve) else initial:,.2f}")
+        print(pd.DataFrame([{"engine": "mtf_auto_5m", **stats}]).to_string(index=False))
+        if len(trades):
+            print("\nDistribusi Setup & Alasan Exit:")
+            print(trades.groupby("setup")["pnl"].agg(["count", "sum"]).round(3).to_string())
+            print(trades["reason"].value_counts().head(8).to_string())
+        return
+
     if args.timeframe:
         cfg["timeframe"] = args.timeframe
         cfg["htf_timeframe"] = {"1h": "4h", "4h": "1D"}[args.timeframe]
     if args.no_partial:
         cfg["exits"]["partial_at_r"] = 999
     bt = cfg["backtest"]
-    start = args.start or bt["start"]
+    start = args.start or bt.get("legacy_4h_start", "2024-01-01")
     end = args.end or bt["end"]
-    initial = float(bt["initial_equity"])
+    initial = float(bt["initial_equity"]) if args.start else 1000.0
+    cfg["backtest"]["initial_equity"] = initial
     names = [args.strategy] if args.strategy else list(STRATEGIES)
+    symbols_4h = [s for s in cfg["symbols"] if s in ("BTCUSDT", "ETHUSDT", "SOLUSDT")]
 
     warmup = WARMUP_DAYS[cfg["htf_timeframe"]]
     warmup_start = (pd.Timestamp(start) - pd.Timedelta(days=warmup)).strftime("%Y-%m-%d")
-    print(f"Memuat data {list(cfg['symbols'])} {cfg['timeframe']} {warmup_start}..{end}")
-    frames = {s: data.load_klines(s, cfg["timeframe"], warmup_start, end) for s in cfg["symbols"]}
+    print(f"Memuat data {symbols_4h} {cfg['timeframe']} {warmup_start}..{end}")
+    frames = {s: data.load_klines(s, cfg["timeframe"], warmup_start, end) for s in symbols_4h}
 
     # Batas in-sample / out-of-sample (OOS = data "belum pernah dilihat")
     s_ts, e_ts = pd.Timestamp(start, tz="UTC"), pd.Timestamp(end, tz="UTC")

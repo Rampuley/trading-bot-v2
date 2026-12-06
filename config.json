@@ -1,20 +1,42 @@
 {
-  "strategy": "donchian_strict",
+  "engine": "mtf_5m",
+  "strategy": "mtf_auto",
+  "entry_timeframe": "5m",
+  "screen_timeframes": ["30m", "45m", "1h", "4h"],
   "timeframe": "4h",
   "htf_timeframe": "1D",
 
   "symbols": {
-    "BTCUSDT": { "qty_step": 0.001, "min_qty": 0.001, "min_notional": 100, "tick_size": 0.1 },
+    "BTCUSDT": { "qty_step": 0.001, "min_qty": 0.001, "min_notional": 50, "tick_size": 0.1 },
     "ETHUSDT": { "qty_step": 0.001, "min_qty": 0.001, "min_notional": 20, "tick_size": 0.01 },
-    "SOLUSDT": { "qty_step": 0.01, "min_qty": 0.01, "min_notional": 5, "tick_size": 0.01 }
+    "SOLUSDT": { "qty_step": 0.01, "min_qty": 0.01, "min_notional": 5, "tick_size": 0.01 },
+    "BNBUSDT": { "qty_step": 0.01, "min_qty": 0.01, "min_notional": 5, "tick_size": 0.01 },
+    "XRPUSDT": { "qty_step": 0.1, "min_qty": 0.1, "min_notional": 5, "tick_size": 0.0001 }
+  },
+
+  "screening": {
+    "min_screen_score": 68.0,
+    "min_aligned_tfs": 4
   },
 
   "risk": {
+    "max_margin_usdt": 5.0,
     "risk_per_trade_pct": 1.0,
-    "max_leverage": 5,
+    "min_leverage": 3,
+    "max_leverage": 35,
+    "max_stop_roe_pct": 55.0,
+    "target_rr_for_leverage": 2.0,
     "max_open_positions": 2,
     "daily_loss_limit_r": 3,
     "max_consecutive_losses": 3
+  },
+
+  "roe_exits": {
+    "target_roe_low_pct": 25.0,
+    "target_roe_high_pct": 35.0,
+    "target_roe_pct": 30.0,
+    "early_invalid_roe_pct": 15.0,
+    "lock_breakeven_at_roe_pct": 22.0
   },
 
   "exits": {
@@ -31,15 +53,18 @@
   },
 
   "backtest": {
-    "start": "2024-01-01",
+    "start": "2026-09-01",
     "end": "2026-11-30",
-    "initial_equity": 1000,
+    "legacy_4h_start": "2024-01-01",
+    "initial_equity": 100,
     "in_sample_fraction": 0.7
   },
 
   "live": {
     "base_url": "https://testnet.binancefuture.com",
-    "check_every_sec": 60,
+    "check_every_sec": 20,
+    "kline_5m_limit": 1000,
+    "kline_4h_limit": 260,
     "kline_limit": 1500
   }
 }

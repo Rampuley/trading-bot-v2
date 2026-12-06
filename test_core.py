@@ -5,7 +5,8 @@ import numpy as np
 import pandas as pd
 
 import backtest
-from risk import RiskGuard, position_size, update_chandelier_trail
+import mtf_screener as mtf
+from risk import RiskGuard, calc_roe_pct, choose_leverage_and_size, position_size, update_chandelier_trail
 from strategies import STRATEGIES, add_htf
 
 CFG = {
@@ -66,6 +67,38 @@ class TestRisk(unittest.TestCase):
         # Harga turun ke 114 -> SL tidak boleh turun dari 105
         self.assertIsNone(update_chandelier_trail(pos, high=114.0, low=108.0, bar_atr=5.0, exits=exits))
         self.assertAlmostEqual(pos["stop"], 105.0)
+
+    def test_auto_leverage_and_5usd_margin_cap(self):
+        spec = {"qty_step": 0.01, "min_qty": 0.01, "min_notional": 5.0, "tick_size": 0.01}
+        risk_cfg = {
+            "max_margin_usdt": 5.0, "risk_per_trade_pct": 1.0,
+            "min_leverage": 3, "max_leverage": 35, "max_stop_roe_pct": 55.0,
+            "target_rr_for_leverage": 2.0,
+        }
+        roe_cfg = {"target_roe_low_pct": 25.0, "target_roe_high_pct": 35.0, "target_roe_pct": 30.0}
+        plan = choose_leverage_and_size(100.0, entry=50.0, stop=49.6, spec=spec,
+                                        risk_cfg=risk_cfg, roe_cfg=roe_cfg, score=85.0)
+        self.assertIsNotNone(plan)
+        self.assertLessEqual(plan["margin_used"], 5.0)
+        self.assertLessEqual(plan["leverage"], 35)
+        self.assertGreaterEqual(plan["leverage"], 3)
+        self.assertEqual(plan["target_roe_pct"], 35.0)
+        self.assertLessEqual(plan["stop_roe_pct"], 55.0)
+
+    def test_roe_calculation(self):
+        # Entry 100 -> 101 (+1%) pada leverage 30x = +30% ROE
+        self.assertAlmostEqual(calc_roe_pct(100.0, 101.0, 1.0, 1, 30), 30.0)
+
+
+class TestMtfScreener(unittest.TestCase):
+    def test_mtf_screen_and_no_lookahead_5m(self):
+        df5 = random_candles(n=1200, freq="5min", seed=7)
+        cut = df5.index[900]
+        s_full = mtf.prepare_mtf_5m_table(df5).loc[:cut]
+        s_part = mtf.prepare_mtf_5m_table(df5.loc[:cut])
+        self.assertTrue((s_full["signal"].values == s_part["signal"].values).all())
+        res = mtf.screen_symbol_mtf(df5.loc[:cut])
+        self.assertEqual(set(res["timeframes"].keys()), {"30m", "45m", "1h", "4h"})
 
 
 class TestBacktestFills(unittest.TestCase):

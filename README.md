@@ -56,7 +56,8 @@ trading-bot-v2/
 ├── config.json           # Konfigurasi strategi, simbol, risiko, biaya, dan jadwal cek
 ├── data.py               # Pengunduh & cache CSV atomik dari arsip resmi data.binance.vision
 ├── indicators.py         # Perhitungan EMA, Wilder smoothing, RSI, ATR, Bollinger, MACD, ADX
-├── strategies.py         # 7 strategi sinyal + profil exit per strategi (STRATEGY_EXITS)
+├── mtf_screener.py       # Mesin Screening 30m/45m/1h/4h, Analisis Volume, & Pemilih Setup 5m
+├── strategies.py         # 9 strategi sinyal + profil exit per strategi (STRATEGY_EXITS)
 ├── risk.py               # Kalkulasi ukuran posisi, Chandelier trailing, dan RiskGuard harian
 ├── backtest.py           # Mesin simulasi historis (fee, slippage, funding, split In/Out-of-Sample)
 ├── binance_client.py     # Klien REST Binance USDT-M Futures (TLS aktif, auto-resync -1021)
@@ -112,12 +113,15 @@ python backtest.py --strategy trend_runner
 ```
 Output lengkap disimpan secara otomatis ke `results/summary.csv`, `results/trades_<strategi>.csv`, dan `results/equity_curves.png`.
 
-### 5. Menjalankan Mode Testnet & Dashboard
+### 5. Menjalankan Mode Testnet Otomatis & Verifikasi Order
 ```powershell
-# Uji koneksi & pembacaan sinyal 1 siklus tanpa mengirim order
+# Uji koneksi & skor Screening MTF (30m/45m/1h/4h) tanpa mengirim order
 python live.py --dry-run --once
 
-# Jalankan bot eksekusi Testnet secara kontinu
+# Uji nyata end-to-end di Testnet (buka posisi <= $5 margin -> verifikasi SL/TP di server -> tutup bersih)
+python live.py --verify-order SOLUSDT
+
+# Jalankan bot eksekusi otomatis penuh di Testnet (siklus cek tiap 20 detik)
 python live.py
 
 # Jalankan dashboard pemantauan real-time (di terminal terpisah)
@@ -147,6 +151,13 @@ Untuk mencatat setiap pembaruan berikutnya secara rapi di GitHub, gunakan format
 ---
 
 ## Riwayat Pembaruan (Changelog)
+
+### `v2.4.0` — 2026-12-06
+- **Mesin Screening Multi-Timeframe (`mtf_screener.py`):** Menambahkan pemindaian otomatis lintas **4 timeframe (`30m`, `45m`, `1h`, `4h`)** beserta agregasi presisi candle `45m` dan analisis volume (`RVOL` & tekanan beli/jual).
+- **Pemilihan Setup & Eksekusi Otomatis `5m`:** Bot mengevaluasi dan memilih setup terbaik di candle `5m` dari **EMA Crossover + Pullback (`ema_pullback`)**, **Liquidity Sweep / Stop Hunt + Reclaim (`liquidity_sweep`)**, dan **RSI Divergence (`rsi_divergence`)** berkonfirmasi volume pada 5 aset (`BTCUSDT`, `ETHUSDT`, `SOLUSDT`, `BNBUSDT`, `XRPUSDT`).
+- **Auto-Leverage (`maks 35x`) & Batas Margin `$5`:** Menambahkan `choose_leverage_and_size` di `risk.py` yang memilih leverage ideal secara otomatis sesuai jarak *Stop Loss* struktural (dengan batas anti-likuidasi `<= 55%` ROE) dan membatasi margin maksimal **\$5,00 per posisi**.
+- **Aturan Exit ROE (`25–35%` Target & `>= 15%` Early Invalidated Close):** Posisi otomatis ditutup pada target `25–35%` ROE via `TAKE_PROFIT_MARKET` di server, namun apabila profit sudah menyentuh `>= 15%` ROE dan pengecekan ulang menyatakan setup sudah tidak valid (struktur patah / mayoritas MTF berbalik), bot langsung menutup posisi untuk mengunci profit.
+- **Verifikasi Order Nyata Testnet (`--verify-order`):** Teruji langsung di server Binance Futures Testnet (membuka posisi, memverifikasi `STOP_MARKET` & `TAKE_PROFIT_MARKET` aktif di server, lalu menutup posisi hingga bersih) serta 13 unit test lulus.
 
 ### `v2.3.0` — 2026-12-06
 - **Strategi High R:R (`trend_runner`):** Menambahkan strategi *breakout* 20-bar dengan *Stop Loss* `1.5 × ATR`, tanpa partial TP, dan dikawal **Chandelier Trailing Stop** (`3.0 × ATR` setelah `+1.5R`) hingga target `+6.0R` (mencetak return tertinggi `+49.0%` pada backtest 2024–2026).

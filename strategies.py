@@ -246,12 +246,72 @@ def momentum(df, htf="1D"):
     return out
 
 
+# ---------------------------------------------------------------------------
+# 8) Liquidity Sweep / Stop Hunt + Reclaim + Volume
+# ---------------------------------------------------------------------------
+def liquidity_sweep(df, htf="1D", lookback=15):
+    """Harga menyapu swing low/high 15 candle lalu ditutup kembali (reclaim) disertai volume."""
+    d = add_htf(df, htf)
+    d["atr"] = ind.atr(d, 14)
+    vol_avg = d["volume"].rolling(20).mean()
+    prev_low = d["low"].shift(1).rolling(lookback).min()
+    prev_high = d["high"].shift(1).rolling(lookback).max()
+
+    uptrend = d["htf_close"] > d["htf_ema200"]
+    downtrend = d["htf_close"] < d["htf_ema200"]
+
+    long_ok = uptrend & (d["low"] < prev_low) & (d["close"] > prev_low) & (d["close"] > d["open"]) & (d["volume"] > 1.15 * vol_avg)
+    short_ok = downtrend & (d["high"] > prev_high) & (d["close"] < prev_high) & (d["close"] < d["open"]) & (d["volume"] > 1.15 * vol_avg)
+
+    out = _empty_output(d)
+    out.loc[long_ok, "signal"] = 1
+    out.loc[long_ok, "stop"] = np.minimum(d["low"] - 0.35 * d["atr"], d["close"] - 1.5 * d["atr"])[long_ok]
+    out.loc[short_ok, "signal"] = -1
+    out.loc[short_ok, "stop"] = np.maximum(d["high"] + 0.35 * d["atr"], d["close"] + 1.5 * d["atr"])[short_ok]
+    return out
+
+
+# ---------------------------------------------------------------------------
+# 9) RSI Divergence (Reversal berkonfirmasi Volume)
+# ---------------------------------------------------------------------------
+def rsi_divergence(df, htf="1D"):
+    """Bullish/Bearish RSI(14) divergence antara ayunan 5 candle terakhir vs ayunan sebelumnya."""
+    d = add_htf(df, htf)
+    d["atr"] = ind.atr(d, 14)
+    d["rsi"] = ind.rsi(d["close"], 14)
+    vol_avg = d["volume"].rolling(20).mean()
+
+    lo_recent = d["low"].shift(1).rolling(5).min()
+    lo_older = d["low"].shift(6).rolling(16).min()
+    rsi_lo_recent = d["rsi"].shift(1).rolling(5).min()
+    rsi_lo_older = d["rsi"].shift(6).rolling(16).min()
+
+    hi_recent = d["high"].shift(1).rolling(5).max()
+    hi_older = d["high"].shift(6).rolling(16).max()
+    rsi_hi_recent = d["rsi"].shift(1).rolling(5).max()
+    rsi_hi_older = d["rsi"].shift(6).rolling(16).max()
+
+    long_ok = ((lo_recent <= lo_older * 1.001) & (rsi_lo_recent >= rsi_lo_older + 3.0)
+               & (rsi_lo_older < 40) & (d["close"] > d["open"]) & (d["volume"] > vol_avg))
+    short_ok = ((hi_recent >= hi_older * 0.999) & (rsi_hi_recent <= rsi_hi_older - 3.0)
+                & (rsi_hi_older > 60) & (d["close"] < d["open"]) & (d["volume"] > vol_avg))
+
+    out = _empty_output(d)
+    out.loc[long_ok, "signal"] = 1
+    out.loc[long_ok, "stop"] = np.minimum(lo_recent - 0.4 * d["atr"], d["close"] - 1.5 * d["atr"])[long_ok]
+    out.loc[short_ok, "signal"] = -1
+    out.loc[short_ok, "stop"] = np.maximum(hi_recent + 0.4 * d["atr"], d["close"] + 1.5 * d["atr"])[short_ok]
+    return out
+
+
 STRATEGIES = {
     "trend_runner": trend_runner,
     "donchian_strict": donchian_strict,
     "donchian_breakout": donchian_breakout,
     "squeeze_breakout": squeeze_breakout,
     "trend_pullback": trend_pullback,
+    "liquidity_sweep": liquidity_sweep,
+    "rsi_divergence": rsi_divergence,
     "mean_reversion": mean_reversion,
     "momentum": momentum,
 }

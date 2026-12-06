@@ -1,14 +1,10 @@
-"""Server Dashboard Dinamis untuk Trading Bot v2.
+"""Server Dashboard Dinamis untuk Trading Bot v2 (MTF Screening 30m/45m/1h/4h + Entry 5m).
 
 Fitur utama:
 - Streaming data real-time lewat Server-Sent Events (/api/stream) setiap 3 detik.
-- Radar kanal Donchian & tren harian langsung dari Binance Futures Testnet.
-- Pantauan posisi terbuka, kalkulator risiko otomatis, rem harian, serta
-  perbandingan laboratorium backtest dalam satu layar.
-
-Cara menjalankan:
-    python dashboard.py
-Lalu buka http://localhost:8080 di browser.
+- Radar Multi-Timeframe (30m, 45m, 1h, 4h) + analisis volume & deteksi setup 5m.
+- Pantauan ROE posisi terbuka (early exit 15% ROE bila setup batal, target 25-35% ROE),
+  pratinjau leverage otomatis (maks 35x, margin maks $5), serta laboratorium backtest.
 """
 import csv
 import json
@@ -21,10 +17,11 @@ from http.server import SimpleHTTPRequestHandler, ThreadingHTTPServer
 import pandas as pd
 
 import indicators as ind
+import mtf_screener as mtf
 from binance_client import BinanceFutures
 from live import load_env
-from risk import position_size
-from strategies import STRATEGIES, add_htf, resolve_exits
+from risk import calc_roe_pct, choose_leverage_and_size
+from strategies import STRATEGIES
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 WEB_DIR = os.path.join(HERE, "web")
@@ -41,7 +38,6 @@ _snapshot_lock = threading.Lock()
 
 
 def read_cached(path, loader):
-    """Baca file hanya jika waktu modifikasinya berubah."""
     if not os.path.exists(path):
         return None
     mtime = os.path.getmtime(path)
@@ -70,143 +66,155 @@ def load_log_tail(path, limit=60):
     return lines[-limit:]
 
 
-def compute_symbol_radar(symbol, raw_klines, ticker_price, cfg, equity):
-    """Hitung posisi harga terhadap kanal Donchian 30 candle & EMA200 harian."""
-    df = pd.DataFrame(
-        [r[:6] for r in raw_klines],
-        columns=["time", "open", "high", "low", "close", "volume"],
-    ).astype(float)
+def _to_df(raw):
+    df = pd.DataFrame([r[:6] for r in raw], columns=["time", "open", "high", "low", "close", "volume"]).astype(float)
     df.index = pd.to_datetime(df["time"].astype("int64"), unit="ms", utc=True)
-    ohlcv = df[["open", "high", "low", "close", "volume"]]
+    return df[["open", "high", "low", "close", "volume"]]
 
-    # Gunakan candle yang sudah selesai untuk batas kanal, dan harga live untuk posisi saat ini
-    closed = ohlcv.iloc[:-1]
-    d = add_htf(closed, cfg.get("htf_timeframe", "1D"))
-    d["atr"] = ind.atr(d, 14)
-    d["rsi"] = ind.rsi(d["close"], 14)
 
-    donchian_high = float(d["high"].iloc[-30:].max())
-    donchian_low = float(d["low"].iloc[-30:].min())
-    ema200 = float(d["htf_ema200"].iloc[-1]) if pd.notna(d["htf_ema200"].iloc[-1]) else None
-    atr_val = float(d["atr"].iloc[-1]) if pd.notna(d["atr"].iloc[-1]) else 0.0
-    rsi_val = float(d["rsi"].iloc[-1]) if pd.notna(d["rsi"].iloc[-1]) else 50.0
-    vol_avg = float(d["volume"].iloc[-20:].mean())
-    vol_ratio = float(d["volume"].iloc[-1] / vol_avg) if vol_avg > 0 else 1.0
+def compute_symbol_radar(symbol, raw_5m, raw_4h, ticker_price, cfg, equity):
+    """Hitung skor MTF (30m, 45m, 1h, 4h), kanal 5m, dan pratinjau leverage & ROE."""
+    df_5m = _to_df(raw_5m)
+    df_4h = _to_df(raw_4h).iloc[:-1] if raw_4h and len(raw_4h) > 55 else None
+    closed_5m = df_5m.iloc[:-1]
 
-    bias = "NETRAL"
-    if ema200 is not None:
-        bias = "LONG" if ticker_price > ema200 else "SHORT"
-
-    span = max(donchian_high - donchian_low, 1e-9)
-    channel_pos = max(0.0, min(100.0, (ticker_price - donchian_low) / span * 100.0))
-
-    exits = resolve_exits(cfg)
-    sl_mult = 1.5 if cfg.get("strategy") == "trend_runner" else 2.0
-    if bias == "LONG":
-        trigger = donchian_high
-        dist_pct = (donchian_high - ticker_price) / ticker_price * 100.0
-        sim_side = 1
-        sim_stop = ticker_price - sl_mult * atr_val
-    else:
-        trigger = donchian_low
-        dist_pct = (ticker_price - donchian_low) / ticker_price * 100.0
-        sim_side = -1
-        sim_stop = ticker_price + sl_mult * atr_val
-
-    spec = cfg["symbols"][symbol]
-    risk_cfg = cfg["risk"]
-    sim_qty = position_size(
-        equity, ticker_price, sim_stop,
-        risk_cfg["risk_per_trade_pct"], risk_cfg["max_leverage"],
-        spec["qty_step"], spec["min_qty"], spec["min_notional"],
+    screen = mtf.screen_symbol_mtf(closed_5m, df_4h=df_4h)
+    scr_cfg = cfg.get("screening", {})
+    cand = mtf.select_best_entry_5m(
+        closed_5m, screen,
+        min_screen_score=float(scr_cfg.get("min_screen_score", 58.0)),
+        min_aligned_tfs=int(scr_cfg.get("min_aligned_tfs", 3)),
     )
-    stop_dist = abs(ticker_price - sim_stop)
-    milestone_r = exits.get("trail_after_r", 1.5) if exits.get("partial_at_r", 999) >= 100 else exits["partial_at_r"]
-    sim_tp1 = ticker_price + sim_side * milestone_r * stop_dist
-    sim_tp2 = ticker_price + sim_side * exits["take_profit_r"] * stop_dist
 
-    recent = ohlcv.iloc[-48:]
+    atr_5m = float(ind.atr(closed_5m, 14).iloc[-1])
+    rsi_5m = float(ind.rsi(closed_5m["close"], 14).iloc[-1])
+    hi_30 = float(closed_5m["high"].iloc[-30:].max())
+    lo_30 = float(closed_5m["low"].iloc[-30:].min())
+    span = max(hi_30 - lo_30, 1e-9)
+    channel_pos = max(0.0, min(100.0, (ticker_price - lo_30) / span * 100.0))
+
+    sim_side = screen["bias"]
+    sim_setup = cand["setup"] if cand else "menunggu trigger 5m"
+    sim_stop = cand["stop"] if cand else (ticker_price - sim_side * 1.6 * atr_5m)
+    sim_score = cand["combined_score"] if cand else screen["score"]
+
+    plan = choose_leverage_and_size(
+        equity, ticker_price, sim_stop,
+        cfg["symbols"][symbol], cfg["risk"], cfg.get("roe_exits", {}), score=sim_score,
+    )
+
+    if plan:
+        lev = plan["leverage"]
+        target_roe = plan["target_roe_pct"]
+        early_roe = float(cfg.get("roe_exits", {}).get("early_invalid_roe_pct", 15.0))
+        tp_early = ticker_price * (1 + sim_side * (early_roe / 100.0) / lev)
+        tp_main = ticker_price * (1 + sim_side * (target_roe / 100.0) / lev)
+        preview = {
+            "side": "LONG" if sim_side == 1 else "SHORT",
+            "setup": sim_setup,
+            "entry": round(ticker_price, 6),
+            "stop": round(sim_stop, 6),
+            "tp1": round(tp_early, 6),
+            "tp2": round(tp_main, 6),
+            "qty": plan["qty"],
+            "leverage": lev,
+            "margin_usdt": round(plan["margin_used"], 2),
+            "target_roe_pct": target_roe,
+            "stop_roe_pct": plan["stop_roe_pct"],
+            "risk_usdt": round(plan["risk_usdt"], 2),
+        }
+    else:
+        preview = {
+            "side": "LONG" if sim_side == 1 else "SHORT",
+            "setup": sim_setup,
+            "entry": round(ticker_price, 6),
+            "stop": round(sim_stop, 6),
+            "tp1": round(ticker_price, 6),
+            "tp2": round(ticker_price, 6),
+            "qty": 0.0,
+            "leverage": 0,
+            "margin_usdt": 0.0,
+            "target_roe_pct": 30.0,
+            "stop_roe_pct": 0.0,
+            "risk_usdt": 0.0,
+        }
+
+    tfs = screen["timeframes"]
+    tf_badge_str = " · ".join(f"{k}:{v['dir'][0]}" for k, v in tfs.items())
+
+    recent = df_5m.iloc[-60:]
     candles = [
         {
-            "t": ts.astimezone(WIB).strftime("%d %b %H:%M"),
-            "o": round(float(r["open"]), 4),
-            "h": round(float(r["high"]), 4),
-            "l": round(float(r["low"]), 4),
-            "c": round(float(r["close"]), 4),
+            "t": ts.astimezone(WIB).strftime("%H:%M"),
+            "o": round(float(r["open"]), 6),
+            "h": round(float(r["high"]), 6),
+            "l": round(float(r["low"]), 6),
+            "c": round(float(r["close"]), 6),
         }
         for ts, r in recent.iterrows()
     ]
     if candles:
-        candles[-1]["c"] = round(ticker_price, 4)
+        candles[-1]["c"] = round(ticker_price, 6)
 
     change_24h = 0.0
-    if len(closed) >= 6 and closed["close"].iloc[-6] > 0:
-        change_24h = (ticker_price / float(closed["close"].iloc[-6]) - 1.0) * 100.0
+    if len(closed_5m) >= 288 and closed_5m["close"].iloc[-288] > 0:
+        change_24h = (ticker_price / float(closed_5m["close"].iloc[-288]) - 1.0) * 100.0
 
     return {
         "symbol": symbol,
         "price": ticker_price,
         "change_24h_pct": round(change_24h, 2),
-        "donchian_high": round(donchian_high, 4),
-        "donchian_low": round(donchian_low, 4),
+        "donchian_high": round(hi_30, 6),
+        "donchian_low": round(lo_30, 6),
         "channel_pos_pct": round(channel_pos, 1),
-        "htf_ema200": round(ema200, 4) if ema200 else None,
-        "atr": round(atr_val, 4),
-        "rsi": round(rsi_val, 1),
-        "vol_ratio": round(vol_ratio, 2),
-        "bias": bias,
-        "trigger_price": round(trigger, 4),
-        "dist_to_trigger_pct": round(dist_pct, 2),
-        "preview": {
-            "side": "LONG" if sim_side == 1 else "SHORT",
-            "entry": round(ticker_price, 4),
-            "stop": round(sim_stop, 4),
-            "tp1": round(sim_tp1, 4),
-            "tp2": round(sim_tp2, 4),
-            "qty": sim_qty,
-            "risk_usdt": round(sim_qty * stop_dist, 2),
-        },
+        "atr": round(atr_5m, 6),
+        "rsi": round(rsi_5m, 1),
+        "vol_ratio": screen["volume"]["rvol_5m"],
+        "bias": screen["bias_label"],
+        "mtf_score": screen["score"],
+        "aligned_tfs": screen["aligned_tfs"],
+        "tf_summary": tf_badge_str,
+        "active_setup": cand["setup"] if cand else None,
+        "preview": preview,
         "candles": candles,
     }
 
 
 def load_backtest_bundle(cfg):
-    """Muat ringkasan dan riwayat trade dari hasil backtest untuk tab Laboratorium."""
     summary_rows = read_cached(os.path.join(RESULTS_DIR, "summary.csv"), lambda p: load_csv_rows(p, 50)) or []
-    active_strat = cfg.get("strategy", "donchian_breakout")
     curves = {}
-    initial = float(cfg.get("backtest", {}).get("initial_equity", 1000))
+    initial_4h = 1000.0
 
     for strat in STRATEGIES:
         path = os.path.join(RESULTS_DIR, f"trades_{strat}.csv")
         rows = read_cached(path, lambda p: load_csv_rows(p, 400))
         if not rows:
             continue
-        pts = [{"t": "Awal", "eq": initial}]
+        pts = [{"t": "Awal", "eq": initial_4h}]
         for r in rows:
-            pts.append({"t": str(r.get("close_time", ""))[:10], "eq": float(r.get("equity", initial))})
+            pts.append({"t": str(r.get("close_time", ""))[:10], "eq": float(r.get("equity", initial_4h))})
         curves[strat] = pts
 
-    active_trades = read_cached(
-        os.path.join(RESULTS_DIR, f"trades_{active_strat}.csv"),
-        lambda p: load_csv_rows(p, 120),
-    ) or []
+    mtf_trades = read_cached(os.path.join(RESULTS_DIR, "trades_mtf_auto.csv"), lambda p: load_csv_rows(p, 120))
+    recent_bt = mtf_trades if mtf_trades else (
+        read_cached(os.path.join(RESULTS_DIR, "trades_donchian_strict.csv"), lambda p: load_csv_rows(p, 120)) or []
+    )
 
     return {
-        "initial_equity": initial,
+        "initial_equity": initial_4h,
         "summary": summary_rows,
         "curves": curves,
-        "recent_trades": list(reversed(active_trades[-60:])),
+        "recent_trades": list(reversed(recent_bt[-60:])),
     }
 
 
 class TelemetryWorker:
-    """Mengambil harga & klines Testnet di latar belakang agar dashboard tetap ringan."""
-
     def __init__(self):
         load_env()
-        self.klines_cache = {}
-        self.last_klines_fetch = 0.0
+        self.klines_5m = {}
+        self.klines_4h = {}
+        self.last_5m_fetch = 0.0
+        self.last_4h_fetch = 0.0
         self.wallet_balance = None
         self.last_balance_fetch = 0.0
 
@@ -220,18 +228,23 @@ class TelemetryWorker:
 
         now = time.time()
         symbols = list(cfg.get("symbols", {}).keys())
-        tf = cfg.get("timeframe", "4h")
 
-        # Klines 4h diperbarui setiap 45 detik (cukup untuk EMA200 1D = 1500 bar)
-        if now - self.last_klines_fetch >= 45 or not self.klines_cache:
+        if now - self.last_4h_fetch >= 120 or not self.klines_4h:
             for sym in symbols:
                 try:
-                    self.klines_cache[sym] = client.klines(sym, tf, 1500)
+                    self.klines_4h[sym] = client.klines(sym, "4h", 200)
                 except Exception:
                     pass
-            self.last_klines_fetch = now
+            self.last_4h_fetch = now
 
-        # Saldo wallet asli Testnet diperbarui tiap 15 detik bila API key tersedia
+        if now - self.last_5m_fetch >= 20 or not self.klines_5m:
+            for sym in symbols:
+                try:
+                    self.klines_5m[sym] = client.klines(sym, "5m", 650)
+                except Exception:
+                    pass
+            self.last_5m_fetch = now
+
         if has_keys and now - self.last_balance_fetch >= 15:
             try:
                 client.sync_time()
@@ -240,55 +253,54 @@ class TelemetryWorker:
             except Exception:
                 pass
 
-        # Harga ticker cepat setiap siklus (3-4 detik)
         prices = {}
         for sym in symbols:
             try:
                 res = client.request("GET", "/fapi/v1/ticker/price", {"symbol": sym})
                 prices[sym] = float(res["price"])
             except Exception:
-                if sym in self.klines_cache and self.klines_cache[sym]:
-                    prices[sym] = float(self.klines_cache[sym][-1][4])
+                if sym in self.klines_5m and self.klines_5m[sym]:
+                    prices[sym] = float(self.klines_5m[sym][-1][4])
 
         state = read_cached(STATE_PATH, load_json) or {"positions": {}, "guard": {}, "last_bar": {}}
         live_trades = read_cached(LIVE_TRADES_PATH, lambda p: load_csv_rows(p, 200)) or []
         live_logs = read_cached(LIVE_LOG_PATH, load_log_tail) or []
 
         realized_pnl = sum(float(t.get("pnl", 0)) for t in live_trades)
-        base_equity = float(cfg.get("backtest", {}).get("initial_equity", 1000))
+        base_equity = float(cfg.get("backtest", {}).get("initial_equity", 100))
         equity = self.wallet_balance if self.wallet_balance is not None else round(base_equity + realized_pnl, 2)
 
         radar = []
         for sym in symbols:
-            raw = self.klines_cache.get(sym)
+            r5 = self.klines_5m.get(sym)
             px = prices.get(sym)
-            if raw and px is not None:
-                radar.append(compute_symbol_radar(sym, raw, px, cfg, equity))
+            if r5 and px is not None:
+                radar.append(compute_symbol_radar(sym, r5, self.klines_4h.get(sym), px, cfg, equity))
 
-        # Lengkapi posisi terbuka dengan harga mark/ticker terbaru & progres R
         open_positions = []
         unrealized_total = 0.0
         for sym, pos in state.get("positions", {}).items():
             cur = prices.get(sym, pos["entry"])
             side = int(pos["side"])
             qty = float(pos["qty"])
+            lev = int(pos.get("leverage", 5))
             unreal = (cur - pos["entry"]) * qty * side
             unrealized_total += unreal
-            risk_amt = float(pos.get("risk_amount") or 1.0)
-            cur_r = unreal / risk_amt if risk_amt else 0.0
+            roe_now = calc_roe_pct(pos["entry"], cur, qty, side, lev)
             open_positions.append({
                 "symbol": sym,
                 "side": "LONG" if side == 1 else "SHORT",
+                "setup": pos.get("setup", "mtf"),
+                "leverage": lev,
+                "margin_used": round(float(pos.get("margin_used", pos["entry"] * qty / lev)), 2),
                 "qty": qty,
                 "entry": pos["entry"],
                 "current": cur,
                 "stop": pos["stop"],
-                "initial_stop": pos.get("initial_stop", pos["stop"]),
                 "target": pos["target"],
-                "partial_done": bool(pos.get("partial_done")),
-                "risk_amount": round(risk_amt, 2),
-                "unrealized_pnl": round(unreal, 2),
-                "current_r": round(cur_r, 2),
+                "be_locked": bool(pos.get("be_locked")),
+                "unrealized_pnl": round(unreal, 3),
+                "current_roe_pct": round(roe_now, 2),
             })
 
         wins = [t for t in live_trades if float(t.get("pnl", 0)) > 0]
@@ -298,18 +310,18 @@ class TelemetryWorker:
             "ready": True,
             "server_time_wib": datetime.now(WIB).strftime("%d %b %Y · %H:%M:%S WIB"),
             "has_api_keys": has_keys,
-            "bot_state_exists": os.path.exists(STATE_PATH),
             "config": {
-                "strategy": cfg.get("strategy"),
-                "timeframe": tf,
-                "htf_timeframe": cfg.get("htf_timeframe", "1D"),
-                "risk_per_trade_pct": cfg.get("risk", {}).get("risk_per_trade_pct", 1.0),
-                "max_leverage": cfg.get("risk", {}).get("max_leverage", 5),
+                "strategy": cfg.get("strategy", "mtf_auto"),
+                "timeframe": cfg.get("entry_timeframe", "5m"),
+                "htf_timeframe": "/".join(cfg.get("screen_timeframes", ["30m", "45m", "1h", "4h"])),
+                "max_margin_usdt": cfg.get("risk", {}).get("max_margin_usdt", 5.0),
+                "max_leverage": cfg.get("risk", {}).get("max_leverage", 35),
                 "max_open_positions": cfg.get("risk", {}).get("max_open_positions", 2),
                 "daily_loss_limit_r": cfg.get("risk", {}).get("daily_loss_limit_r", 3),
                 "max_consecutive_losses": cfg.get("risk", {}).get("max_consecutive_losses", 3),
-                "partial_at_r": cfg.get("exits", {}).get("partial_at_r", 1.5),
-                "take_profit_r": cfg.get("exits", {}).get("take_profit_r", 4.0),
+                "early_roe_pct": cfg.get("roe_exits", {}).get("early_invalid_roe_pct", 15.0),
+                "target_roe_low": cfg.get("roe_exits", {}).get("target_roe_low_pct", 25.0),
+                "target_roe_high": cfg.get("roe_exits", {}).get("target_roe_high_pct", 35.0),
             },
             "account": {
                 "equity": equity,
@@ -381,7 +393,7 @@ class DashboardHandler(SimpleHTTPRequestHandler):
 
 def main(port=8080):
     worker = TelemetryWorker()
-    print("Mengambil data awal pasar dari Binance Futures Testnet...")
+    print("Mengambil data awal MTF (5m & 4h) dari Binance Futures Testnet...")
     try:
         worker.refresh_once()
     except Exception as e:

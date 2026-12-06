@@ -18,6 +18,8 @@
     donchian_breakout: "#14b8a6",
     donchian_strict: "#a855f7",
     squeeze_breakout: "#22c55e",
+    liquidity_sweep: "#06b6d4",
+    rsi_divergence: "#ec4899",
     trend_pullback: "#f97316",
     momentum: "#38bdf8",
     mean_reversion: "#f43f5e",
@@ -61,7 +63,7 @@
     const cfg = snap.config || {};
     const acc = snap.account || {};
 
-    el("cfg-pill").textContent = `${cfg.strategy || "donchian_breakout"} · ${cfg.timeframe || "4h"} / filter ${cfg.htf_timeframe || "1D"}`;
+    el("cfg-pill").textContent = `${cfg.strategy || "mtf_auto"} · entry ${cfg.timeframe || "5m"} (${cfg.htf_timeframe || "30m/45m/1h/4h"})`;
     el("server-clock").textContent = snap.server_time_wib || "—";
 
     const keyPill = el("key-pill");
@@ -109,7 +111,7 @@
 
     const openCount = (snap.open_positions || []).length;
     el("slot-text").textContent = `Slot ${openCount}/${cfg.max_open_positions || 2}`;
-    el("risk-rule-note").textContent = `Risiko ${cfg.risk_per_trade_pct || 1}% · Maks ${cfg.max_leverage || 5}x`;
+    el("risk-rule-note").textContent = `Margin maks $${cfg.max_margin_usdt || 5} · Lev maks ${cfg.max_leverage || 35}x`;
 
     const maxConsec = Number(cfg.max_consecutive_losses || 3);
     const consec = Number(acc.consecutive_losses || 0);
@@ -183,10 +185,10 @@
       row.classList.toggle("selected", item.symbol === state.selectedSymbol);
       row.querySelector(".sym-code").textContent = item.symbol;
       const biasEl = row.querySelector(".bias-tag");
-      biasEl.textContent = `Tren 1D ${item.bias}`;
+      biasEl.textContent = `MTF ${item.bias} · ${item.aligned_tfs || 0}/4 TF`;
       biasEl.className = `bias-tag bias-${item.bias}`;
       row.querySelector(".sym-sub").textContent =
-        `EMA200 ${fmtPrice(item.htf_ema200)} · ATR ${fmtPrice(item.atr)}`;
+        `${item.tf_summary || ""} · RVOL ${item.vol_ratio}x`;
 
       const priceCell = row.querySelector(".price-cell");
       const prev = state.lastPrices[item.symbol];
@@ -211,17 +213,16 @@
       row.querySelector(".channel-fill").style.width = `${item.channel_pos_pct}%`;
       row.querySelector(".channel-marker").style.left = `${item.channel_pos_pct}%`;
 
-      const dist = Number(item.dist_to_trigger_pct || 0);
       const distEl = row.querySelector(".trigger-dist");
-      if (dist <= 0) {
-        distEl.textContent = `Menembus batas ${item.bias}!`;
-        distEl.className = "trigger-dist warn";
+      if (item.active_setup) {
+        distEl.textContent = `SETUP AKTIF: ${item.active_setup}`;
+        distEl.className = "trigger-dist pos";
       } else {
-        distEl.textContent = `${dist.toFixed(2)}% menuju pemicu ${item.bias}`;
+        distEl.textContent = `Skor MTF ${Number(item.mtf_score || 0).toFixed(1)} / 100`;
         distEl.className = "trigger-dist";
       }
       row.querySelector(".trigger-meta").textContent =
-        `Pemicu $${fmtPrice(item.trigger_price)} · Vol ${item.vol_ratio}x`;
+        `Entry 5m · RSI ${item.rsi} · Vol ${item.vol_ratio}x`;
     });
   }
 
@@ -252,18 +253,19 @@
           <div class="pos-top">
             <div>
               <strong>${esc(p.symbol)}</strong>
-              <span class="bias-tag bias-${esc(p.side)}">${esc(p.side)}</span>
-              ${p.partial_done ? `<span class="pill pill-ok">BE Aktif</span>` : ""}
+              <span class="bias-tag bias-${esc(p.side)}">${esc(p.side)} ${p.leverage || ""}x</span>
+              <span class="pill">${esc(p.setup || "mtf")}</span>
+              ${p.be_locked ? `<span class="pill pill-ok">BE Terkunci</span>` : ""}
             </div>
             <strong class="mono-val ${toneClass(p.unrealized_pnl)}">
-              ${fmtUsd(p.unrealized_pnl)} (${fmtR(p.current_r)})
+              ${fmtUsd(p.unrealized_pnl)} (${p.current_roe_pct >= 0 ? "+" : ""}${Number(p.current_roe_pct || 0).toFixed(1)}% ROE)
             </strong>
           </div>
           <div class="ruler-grid">
-            <div class="ruler-item"><span>Entry</span><strong>$${fmtPrice(p.entry)}</strong></div>
+            <div class="ruler-item"><span>Entry (Margin $${p.margin_used})</span><strong>$${fmtPrice(p.entry)}</strong></div>
             <div class="ruler-item"><span>Sekarang</span><strong>$${fmtPrice(p.current)}</strong></div>
             <div class="ruler-item"><span>Stop Loss</span><strong class="neg">$${fmtPrice(p.stop)}</strong></div>
-            <div class="ruler-item"><span>Target 4R</span><strong class="pos">$${fmtPrice(p.target)}</strong></div>
+            <div class="ruler-item"><span>Target 25-35%</span><strong class="pos">$${fmtPrice(p.target)}</strong></div>
           </div>
         </div>
       `).join("");
@@ -278,21 +280,21 @@
     }
     const pv = item.preview;
     const qtyNote = pv.qty > 0
-      ? `${pv.qty} ${item.symbol.replace("USDT", "")} (risiko $${pv.risk_usdt.toFixed(2)})`
-      : "Di bawah minimum notional exchange";
+      ? `${pv.qty} koin · Lev ${pv.leverage}x · Margin $${pv.margin_usdt.toFixed(2)}`
+      : "Menunggu jarak SL yang pas untuk batas margin $5";
 
     prevBox.innerHTML = `
       <div class="pos-card">
         <div class="pos-top">
-          <span>Skenario searah tren 1D</span>
-          <span class="bias-tag bias-${pv.side}">${pv.side}</span>
+          <span>Setup: <strong>${esc(pv.setup)}</strong></span>
+          <span class="bias-tag bias-${pv.side}">${pv.side} ${pv.leverage ? pv.leverage + "x" : ""}</span>
         </div>
-        <div class="sym-sub" style="margin-bottom: 8px;">Ukuran order: <strong style="color: var(--ink)">${esc(qtyNote)}</strong></div>
+        <div class="sym-sub" style="margin-bottom: 8px;">Alokasi: <strong style="color: var(--ink)">${esc(qtyNote)}</strong></div>
         <div class="ruler-grid">
-          <div class="ruler-item"><span>Stop (2×ATR)</span><strong class="neg">$${fmtPrice(pv.stop)}</strong></div>
-          <div class="ruler-item"><span>Harga Saat Ini</span><strong>$${fmtPrice(pv.entry)}</strong></div>
-          <div class="ruler-item"><span>Partial 1.5R</span><strong class="warn">$${fmtPrice(pv.tp1)}</strong></div>
-          <div class="ruler-item"><span>Target 4.0R</span><strong class="pos">$${fmtPrice(pv.tp2)}</strong></div>
+          <div class="ruler-item"><span>Stop (-${pv.stop_roe_pct}% ROE)</span><strong class="neg">$${fmtPrice(pv.stop)}</strong></div>
+          <div class="ruler-item"><span>Entry 5m</span><strong>$${fmtPrice(pv.entry)}</strong></div>
+          <div class="ruler-item"><span>Jaga ≥15% ROE</span><strong class="warn">$${fmtPrice(pv.tp1)}</strong></div>
+          <div class="ruler-item"><span>TP +${pv.target_roe_pct}% ROE</span><strong class="pos">$${fmtPrice(pv.tp2)}</strong></div>
         </div>
       </div>
     `;
