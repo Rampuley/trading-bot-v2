@@ -1,0 +1,153 @@
+<!DOCTYPE html>
+<html lang="id">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Donchian Desk — Trading Bot v2</title>
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link href="https://fonts.googleapis.com/css2?family=IBM+Plex+Sans:wght@400;500;600&family=JetBrains+Mono:wght@400;500;600&family=Space+Grotesk:wght@500;600;700&display=swap" rel="stylesheet">
+  <link rel="stylesheet" href="/style.css?v=2">
+</head>
+<body>
+  <div class="shell">
+    <!-- Baris Atas: Identitas Meja & Status Streaming -->
+    <header class="masthead">
+      <div class="brand-block">
+        <div class="brand-title-row">
+          <h1>Meja Eksekusi Donchian</h1>
+          <span class="pill pill-strategy" id="cfg-pill">donchian_breakout · 4h / 1D</span>
+          <span class="pill" id="key-pill">Memeriksa koneksi...</span>
+        </div>
+        <p class="subtitle">Pantauan real-time kanal harga Binance Futures Testnet, rem risiko harian, dan rekam jejak laboratorium backtest.</p>
+      </div>
+
+      <div class="stream-controls">
+        <div class="stream-indicator" id="stream-status">
+          <span class="pulse-dot" id="stream-dot"></span>
+          <span id="stream-label">Menyambungkan...</span>
+        </div>
+        <span class="clock-text" id="server-clock">—</span>
+        <button type="button" class="btn-subtle" id="toggle-stream-btn">Jeda live</button>
+      </div>
+    </header>
+
+    <!-- Strip Instrumen Akun & Rem Risiko -->
+    <section class="telemetry-strip" aria-label="Ringkasan akun dan rem risiko">
+      <div class="stat-cell stat-primary">
+        <span class="stat-name" id="equity-source">Ekuitas kerja</span>
+        <div class="stat-main-row">
+          <strong class="stat-figure" id="acc-equity">$1,000.00</strong>
+          <span class="stat-delta" id="acc-unrealized">Unrealized $0.00</span>
+        </div>
+      </div>
+
+      <div class="stat-cell">
+        <span class="stat-name">P&amp;L terealisasi (Testnet)</span>
+        <div class="stat-main-row">
+          <strong class="stat-figure" id="acc-realized">$0.00</strong>
+          <span class="stat-note" id="acc-winrate">0 trade selesai</span>
+        </div>
+      </div>
+
+      <div class="stat-cell">
+        <div class="meter-head">
+          <span class="stat-name">Anggaran risiko hari ini</span>
+          <span class="mono-val" id="guard-day-r">0.00R / -3.0R</span>
+        </div>
+        <div class="meter-track">
+          <div class="meter-fill" id="guard-day-bar" style="width: 0%"></div>
+        </div>
+        <span class="stat-note" id="guard-status-note">Aktif menerima sinyal baru</span>
+      </div>
+
+      <div class="stat-cell">
+        <div class="meter-head">
+          <span class="stat-name">Rem kalah beruntun &amp; slot</span>
+          <span class="mono-val" id="slot-text">Slot 0/2</span>
+        </div>
+        <div class="breaker-row">
+          <div class="loss-dots" id="loss-dots" title="Batas kalah beruntun"></div>
+          <span class="stat-note" id="risk-rule-note">Risiko 1% · Maks 5x</span>
+        </div>
+      </div>
+    </section>
+
+    <!-- Elemen Utama: Radar Kanal Donchian 3 Simbol -->
+    <section class="radar-deck" aria-label="Radar kanal harga">
+      <div class="deck-header">
+        <div>
+          <h2>Radar kanal Donchian (30 candle · 5 hari)</h2>
+          <p class="deck-caption">Klik salah satu aset untuk memfokuskan grafik kanal dan kalkulator ukuran posisi di bawah.</p>
+        </div>
+        <div class="legend-inline">
+          <span><i class="swatch swatch-low"></i>Batas bawah 30-bar</span>
+          <span><i class="swatch swatch-now"></i>Harga saat ini</span>
+          <span><i class="swatch swatch-high"></i>Batas atas 30-bar</span>
+        </div>
+      </div>
+
+      <div class="radar-list" id="radar-list">
+        <div class="empty-box">Mengambil data candle 4 jam dari Binance Futures Testnet...</div>
+      </div>
+    </section>
+
+    <!-- Panggung Utama 2:1 -> Kiri Grafik Interaktif, Kanan Posisi & Kalkulator Order -->
+    <main class="main-stage">
+      <section class="stage-chart">
+        <div class="stage-toolbar">
+          <div class="seg-tabs" role="tablist">
+            <button type="button" class="seg-btn active" data-chart="channel" id="tab-chart-channel">
+              Kanal &amp; Candle (<span id="selected-sym-label">BTCUSDT</span>)
+            </button>
+            <button type="button" class="seg-btn" data-chart="equity" id="tab-chart-equity">
+              Kurva Ekuitas 4 Strategi (2024–2026)
+            </button>
+          </div>
+          <div class="chart-readout" id="chart-readout">Arahkan kursor pada grafik untuk membaca detail</div>
+        </div>
+
+        <div class="canvas-frame">
+          <canvas id="main-canvas"></canvas>
+        </div>
+      </section>
+
+      <aside class="stage-side">
+        <div class="side-block">
+          <div class="side-header">
+            <h2>Posisi terbuka di server</h2>
+            <span class="mono-tag" id="open-pos-badge">0 aktif</span>
+          </div>
+          <div id="open-positions-box"></div>
+        </div>
+
+        <div class="side-block side-preview">
+          <div class="side-header">
+            <h2>Pratinjau order berikutnya</h2>
+            <span class="mono-tag" id="preview-sym-tag">BTCUSDT</span>
+          </div>
+          <p class="side-caption" id="preview-caption">Kalkulasi otomatis ukuran posisi dari jarak Stop Loss 2×ATR dengan risiko 1% ekuitas.</p>
+          <div id="order-preview-box"></div>
+        </div>
+      </aside>
+    </main>
+
+    <!-- Buku Besar & Log -->
+    <section class="ledger-deck">
+      <div class="stage-toolbar">
+        <div class="seg-tabs" role="tablist">
+          <button type="button" class="seg-btn active" data-ledger="backtest-summary">Perbandingan 4 Strategi</button>
+          <button type="button" class="seg-btn" data-ledger="live-trades">Jurnal Trade Testnet</button>
+          <button type="button" class="seg-btn" data-ledger="backtest-trades">Riwayat Trade Backtest</button>
+          <button type="button" class="seg-btn" data-ledger="live-logs">Log Mesin Bot</button>
+        </div>
+        <span class="stat-note" id="ledger-meta">Data diperbarui otomatis</span>
+      </div>
+
+      <div class="ledger-body" id="ledger-body"></div>
+    </section>
+  </div>
+
+  <script src="/app.js?v=2"></script>
+</body>
+</html>

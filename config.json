@@ -1,0 +1,45 @@
+{
+  "strategy": "donchian_strict",
+  "timeframe": "4h",
+  "htf_timeframe": "1D",
+
+  "symbols": {
+    "BTCUSDT": { "qty_step": 0.001, "min_qty": 0.001, "min_notional": 100, "tick_size": 0.1 },
+    "ETHUSDT": { "qty_step": 0.001, "min_qty": 0.001, "min_notional": 20, "tick_size": 0.01 },
+    "SOLUSDT": { "qty_step": 0.01, "min_qty": 0.01, "min_notional": 5, "tick_size": 0.01 }
+  },
+
+  "risk": {
+    "risk_per_trade_pct": 1.0,
+    "max_leverage": 5,
+    "max_open_positions": 2,
+    "daily_loss_limit_r": 3,
+    "max_consecutive_losses": 3
+  },
+
+  "exits": {
+    "take_profit_r": 3.5,
+    "partial_at_r": 1.2,
+    "partial_fraction": 0.5,
+    "breakeven_after_partial": true
+  },
+
+  "costs": {
+    "taker_fee_pct": 0.05,
+    "slippage_pct": 0.02,
+    "funding_pct_per_8h": 0.01
+  },
+
+  "backtest": {
+    "start": "2024-01-01",
+    "end": "2026-11-30",
+    "initial_equity": 1000,
+    "in_sample_fraction": 0.7
+  },
+
+  "live": {
+    "base_url": "https://testnet.binancefuture.com",
+    "check_every_sec": 60,
+    "kline_limit": 1500
+  }
+}

@@ -1,0 +1,16 @@
+# Kredensial rahasia (JANGAN PERNAH di-commit)
+.env
+.env.*
+!.env.example
+
+# Data cache, hasil lokal, dan state runtime
+data/
+results/
+logs/
+state_live.json
+*.tmp
+
+# Python cache
+__pycache__/
+*.py[cod]
+.pytest_cache/
