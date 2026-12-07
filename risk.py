@@ -45,7 +45,7 @@ def choose_leverage_and_size(equity, entry, stop, spec, risk_cfg, roe_cfg, score
         return None
 
     stop_pct = stop_dist / entry
-    min_lev = int(risk_cfg.get("min_leverage", 3))
+    min_lev = int(risk_cfg.get("min_leverage", 10))
     max_lev = int(risk_cfg.get("max_leverage", 35))
     max_margin = min(float(risk_cfg.get("max_margin_usdt", 5.0)), equity * 0.45)
     if max_margin <= 0:

@@ -22,7 +22,7 @@
   "risk": {
     "max_margin_usdt": 5.0,
     "risk_per_trade_pct": 1.0,
-    "min_leverage": 3,
+    "min_leverage": 10,
     "max_leverage": 35,
     "max_stop_roe_pct": 55.0,
     "target_rr_for_leverage": 2.0,

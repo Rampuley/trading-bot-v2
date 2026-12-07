@@ -72,7 +72,7 @@ class TestRisk(unittest.TestCase):
         spec = {"qty_step": 0.01, "min_qty": 0.01, "min_notional": 5.0, "tick_size": 0.01}
         risk_cfg = {
             "max_margin_usdt": 5.0, "risk_per_trade_pct": 1.0,
-            "min_leverage": 3, "max_leverage": 35, "max_stop_roe_pct": 55.0,
+            "min_leverage": 10, "max_leverage": 35, "max_stop_roe_pct": 55.0,
             "target_rr_for_leverage": 2.0,
         }
         roe_cfg = {"target_roe_low_pct": 25.0, "target_roe_high_pct": 35.0, "target_roe_pct": 30.0}
@@ -81,7 +81,7 @@ class TestRisk(unittest.TestCase):
         self.assertIsNotNone(plan)
         self.assertLessEqual(plan["margin_used"], 5.0)
         self.assertLessEqual(plan["leverage"], 35)
-        self.assertGreaterEqual(plan["leverage"], 3)
+        self.assertGreaterEqual(plan["leverage"], 10)
         self.assertEqual(plan["target_roe_pct"], 35.0)
         self.assertLessEqual(plan["stop_roe_pct"], 55.0)
 
