@@ -183,7 +183,7 @@ h2 {
 /* Telemetry Strip */
 .telemetry-strip {
   display: grid;
-  grid-template-columns: 1.15fr 1fr 1.2fr 1.1fr;
+  grid-template-columns: 1.15fr 0.95fr 1.05fr 1.1fr 1.05fr;
   background: var(--deck);
   border: 1px solid var(--rule);
   margin-top: 18px;

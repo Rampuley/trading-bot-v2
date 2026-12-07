@@ -7,7 +7,7 @@
   <link rel="preconnect" href="https://fonts.googleapis.com">
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
   <link href="https://fonts.googleapis.com/css2?family=IBM+Plex+Sans:wght@400;500;600&family=JetBrains+Mono:wght@400;500;600&family=Space+Grotesk:wght@500;600;700&display=swap" rel="stylesheet">
-  <link rel="stylesheet" href="/style.css?v=3">
+  <link rel="stylesheet" href="/style.css?v=4">
 </head>
 <body>
   <div class="shell">
@@ -46,8 +46,19 @@
         <span class="stat-name">P&amp;L terealisasi (Testnet)</span>
         <div class="stat-main-row">
           <strong class="stat-figure" id="acc-realized">$0.00</strong>
-          <span class="stat-note" id="acc-winrate">0 trade selesai</span>
+          <span class="stat-note" id="acc-pf">PF 0.00</span>
         </div>
+      </div>
+
+      <div class="stat-cell">
+        <div class="meter-head">
+          <span class="stat-name">Win Rate (Testnet)</span>
+          <strong class="mono-val" id="acc-winrate-pct">0.0%</strong>
+        </div>
+        <div class="meter-track">
+          <div class="meter-fill" id="winrate-bar" style="width: 0%"></div>
+        </div>
+        <span class="stat-note" id="acc-winrate">0 menang · 0 kalah (0 trade)</span>
       </div>
 
       <div class="stat-cell">
@@ -148,6 +159,6 @@
     </section>
   </div>
 
-  <script src="/app.js?v=3"></script>
+  <script src="/app.js?v=4"></script>
 </body>
 </html>

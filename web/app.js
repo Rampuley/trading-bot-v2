@@ -88,9 +88,19 @@
     realEl.textContent = fmtUsd(real);
     realEl.className = "stat-figure " + toneClass(real);
 
-    el("acc-winrate").textContent = acc.live_trades
-      ? `${acc.live_trades} trade · Win rate ${acc.live_win_rate}%`
-      : "Belum ada trade selesai di Testnet";
+    const pfVal = Number(acc.live_profit_factor || 0);
+    el("acc-pf").textContent = acc.live_trades ? `PF ${pfVal.toFixed(2)}` : "Belum ada trade";
+
+    const wr = Number(acc.live_win_rate || 0);
+    const wrPctEl = el("acc-winrate-pct");
+    wrPctEl.textContent = acc.live_trades ? `${wr.toFixed(1)}%` : "0.0%";
+    wrPctEl.className = "mono-val " + (acc.live_trades ? (wr >= 50 ? "pos" : "neg") : "");
+
+    const wrBar = el("winrate-bar");
+    wrBar.style.width = `${acc.live_trades ? Math.min(100, wr) : 0}%`;
+    wrBar.style.backgroundColor = wr >= 50 ? "#14b8a6" : "#f43f5e";
+
+    el("acc-winrate").textContent = `${acc.live_wins || 0} menang · ${acc.live_losses || 0} kalah (${acc.live_trades || 0} trade)`;
 
     const limitR = Number(cfg.daily_loss_limit_r || 3);
     const dayR = Number(acc.day_r || 0);

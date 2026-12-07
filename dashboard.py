@@ -304,6 +304,10 @@ class TelemetryWorker:
             })
 
         wins = [t for t in live_trades if float(t.get("pnl", 0)) > 0]
+        losses = [t for t in live_trades if float(t.get("pnl", 0)) <= 0]
+        gross_win = sum(float(t.get("pnl", 0)) for t in wins)
+        gross_loss = abs(sum(float(t.get("pnl", 0)) for t in losses))
+        live_pf = round(gross_win / gross_loss, 2) if gross_loss > 0 else (99.0 if gross_win > 0 else 0.0)
         guard = state.get("guard", {})
 
         payload = {
@@ -329,7 +333,10 @@ class TelemetryWorker:
                 "unrealized_pnl": round(unrealized_total, 2),
                 "realized_pnl": round(realized_pnl, 2),
                 "live_trades": len(live_trades),
+                "live_wins": len(wins),
+                "live_losses": len(losses),
                 "live_win_rate": round(len(wins) / len(live_trades) * 100, 1) if live_trades else 0.0,
+                "live_profit_factor": live_pf,
                 "day_r": round(float(guard.get("day_r", 0.0)), 2),
                 "consecutive_losses": int(guard.get("consecutive_losses", 0)),
                 "paused": guard.get("paused_day") == datetime.now(timezone.utc).strftime("%Y-%m-%d"),
