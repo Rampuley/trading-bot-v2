@@ -152,6 +152,10 @@ Untuk mencatat setiap pembaruan berikutnya secara rapi di GitHub, gunakan format
 
 ## Riwayat Pembaruan (Changelog)
 
+### `v2.4.1` — 2026-12-07
+- **Kalibrasi Sensitivitas Screening MTF (`config.json`):** Menyesuaikan ambang `min_aligned_tfs` dari `4` ke **`3`** (cukup 3 dari 4 timeframe `30m/45m/1h/4h` selaras) dan `min_screen_score` dari `68.0` ke **`60.0`** agar bot tetap responsif mengeksekusi momentum *intraday* `5m` saat timeframe `4h` sedang fase transisi.
+- **Hot-Reload `config.json` (`live.py`):** Perubahan parameter di `config.json` kini otomatis terbaca pada siklus 20 detik berikutnya tanpa wajib mematikan proses bot.
+
 ### `v2.4.0` — 2026-12-06
 - **Mesin Screening Multi-Timeframe (`mtf_screener.py`):** Menambahkan pemindaian otomatis lintas **4 timeframe (`30m`, `45m`, `1h`, `4h`)** beserta agregasi presisi candle `45m` dan analisis volume (`RVOL` & tekanan beli/jual).
 - **Pemilihan Setup & Eksekusi Otomatis `5m`:** Bot mengevaluasi dan memilih setup terbaik di candle `5m` dari **EMA Crossover + Pullback (`ema_pullback`)**, **Liquidity Sweep / Stop Hunt + Reclaim (`liquidity_sweep`)**, dan **RSI Divergence (`rsi_divergence`)** berkonfirmasi volume pada 5 aset (`BTCUSDT`, `ETHUSDT`, `SOLUSDT`, `BNBUSDT`, `XRPUSDT`).

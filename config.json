@@ -15,8 +15,8 @@
   },
 
   "screening": {
-    "min_screen_score": 68.0,
-    "min_aligned_tfs": 4
+    "min_screen_score": 60.0,
+    "min_aligned_tfs": 3
   },
 
   "risk": {

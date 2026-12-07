@@ -172,7 +172,18 @@ class LiveBot:
         return df
 
     # ------------------------------------------------------------- siklus utama
+    def _reload_config(self):
+        cfg_path = os.path.join(HERE, "config.json")
+        try:
+            with open(cfg_path, encoding="utf-8") as f:
+                self.cfg = json.load(f)
+            self.use_mtf = self.cfg.get("engine", "mtf_5m") == "mtf_5m"
+            self.exits = resolve_exits(self.cfg)
+        except Exception as e:
+            log.warning("Gagal memuat ulang config.json: %s", e)
+
     def run_cycle(self):
+        self._reload_config()
         day = datetime.now(timezone.utc).strftime("%Y-%m-%d")
         for symbol in self.symbols:
             try:

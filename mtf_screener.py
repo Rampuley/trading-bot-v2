@@ -251,7 +251,7 @@ def _detect_rsi_divergence(df_5m, side, atr_val, vol_info):
 
     px, op = float(c.iloc[-1]), float(o.iloc[-1])
     recent_slice = slice(-6, -1)   # 5 candle sebelum candle konfirmasi
-    older_slice = slice(-24, -7)   # ayunan sebelumnya
+    older_slice = slice(-24, -6)   # 18 candle ayunan sebelumnya
 
     if side == 1 and px > op and vol_info["rvol_5m"] >= 1.0:
         lo_recent = float(l.iloc[recent_slice].min())
