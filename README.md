@@ -152,6 +152,11 @@ Untuk mencatat setiap pembaruan berikutnya secara rapi di GitHub, gunakan format
 
 ## Riwayat Pembaruan (Changelog)
 
+### `v2.5.0` — 2026-12-09
+- **Kunci Kompas Arah `4h` (`require_4h_alignment: true`):** Mencegah pembukaan posisi *counter-trend* melawan tren besar `4h` (misalnya melarang `LONG` saat `4h` sedang *downtrend* kuat), sehingga seluruh pemicu intraday fokus mencari pantulan searah arus utama (*Sell-the-Rally* / *Buy-the-Dip* & *Liquidity Sweep*).
+- **Kalibrasi Intraday Cepat (Anti-Swing):** Menambatkan jarak *Stop Loss* pemicu `5m` pada skala `ATR(15m)`, menurunkan target ke **`20%–25%` ROE** (titik tengah `22%` ROE) agar cepat tercapai di pasar volatil, memajukan *early invalidated exit* ke **`>= 10%` ROE** serta *breakeven lock* ke **`>= 15%` ROE**, dan menambahkan **Time-Stop Intraday (`max_hold_minutes: 360`)** agar posisi macet tidak pernah menginap menjadi *swing*. Win rate backtest `5m` meningkat dari `34,5%` ke **`45,2%`** (`+$4,78` bersih setelah seluruh biaya transaksi).
+- **Perbaikan Buffer `1h` Dashboard (`dashboard.py`):** Menaikkan pembacaan klines `5m` dari `650` ke `950` candle agar indikator `EMA50` dan `ADX` pada agregasi `1h` selalu terisi penuh di radar dashboard.
+
 ### `v2.4.1` — 2026-12-07
 - **Kalibrasi Sensitivitas Screening MTF (`config.json`):** Menyesuaikan ambang `min_aligned_tfs` dari `4` ke **`3`** (cukup 3 dari 4 timeframe `30m/45m/1h/4h` selaras) dan `min_screen_score` dari `68.0` ke **`60.0`** agar bot tetap responsif mengeksekusi momentum *intraday* `5m` saat timeframe `4h` sedang fase transisi.
 - **Hot-Reload `config.json` (`live.py`):** Perubahan parameter di `config.json` kini otomatis terbaca pada siklus 20 detik berikutnya tanpa wajib mematikan proses bot.

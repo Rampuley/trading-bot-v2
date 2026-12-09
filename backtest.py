@@ -252,8 +252,10 @@ def run_mtf_5m_backtest(cfg, frames_5m, start, end):
     risk_cfg = cfg["risk"]
     roe_cfg = cfg["roe_exits"]
     cost = cfg["costs"]
-    early_roe = float(roe_cfg.get("early_invalid_roe_pct", 15.0))
-    be_roe = float(roe_cfg.get("lock_breakeven_at_roe_pct", 18.0))
+    early_roe = float(roe_cfg.get("early_invalid_roe_pct", 10.0))
+    be_roe = float(roe_cfg.get("lock_breakeven_at_roe_pct", 15.0))
+    max_hold_min = float(roe_cfg.get("max_hold_minutes", 180.0))
+    req_4h = bool(scr_cfg.get("require_4h_alignment", True))
 
     start_ts = pd.Timestamp(start, tz="UTC")
     end_ts = pd.Timestamp(end, tz="UTC") + pd.Timedelta(days=1)
@@ -262,8 +264,9 @@ def run_mtf_5m_backtest(cfg, frames_5m, start, end):
     for sym, df in frames_5m.items():
         tbl = mtf.prepare_mtf_5m_table(
             df,
-            min_screen_score=float(scr_cfg.get("min_screen_score", 58.0)),
-            min_aligned_tfs=int(scr_cfg.get("min_aligned_tfs", 3)),
+            min_screen_score=float(scr_cfg.get("min_screen_score", 52.0)),
+            min_aligned_tfs=int(scr_cfg.get("min_aligned_tfs", 2)),
+            require_4h=req_4h,
         )
         merged = pd.concat([df, tbl], axis=1)
         merged = merged[(merged.index >= start_ts) & (merged.index < end_ts)]
@@ -333,10 +336,14 @@ def run_mtf_5m_backtest(cfg, frames_5m, start, end):
                 close_reason = f"target_{pos['target_roe_pct']:.0f}pct_roe"
             else:
                 roe_now = calc_roe_pct(pos["entry"], c, pos["qty"], side, pos["leverage"])
+                held_min = (t - pos["open_time"]).total_seconds() / 60.0 + 5.0
                 invalidated = bool(row["inv_long"]) if side == 1 else bool(row["inv_short"])
                 if roe_now >= early_roe and invalidated:
                     exit_px = c
                     close_reason = f"invalidated_at_{roe_now:.1f}pct_roe"
+                elif max_hold_min > 0 and held_min >= max_hold_min:
+                    exit_px = c
+                    close_reason = f"time_stop_{int(held_min)}m"
                 elif roe_now >= be_roe and not pos["be_locked"]:
                     pos["stop"] = pos["entry"] * (1 + side * 0.0012)
                     pos["be_locked"] = True

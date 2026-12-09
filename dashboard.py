@@ -78,12 +78,14 @@ def compute_symbol_radar(symbol, raw_5m, raw_4h, ticker_price, cfg, equity):
     df_4h = _to_df(raw_4h).iloc[:-1] if raw_4h and len(raw_4h) > 55 else None
     closed_5m = df_5m.iloc[:-1]
 
-    screen = mtf.screen_symbol_mtf(closed_5m, df_4h=df_4h)
     scr_cfg = cfg.get("screening", {})
+    req_4h = bool(scr_cfg.get("require_4h_alignment", True))
+    screen = mtf.screen_symbol_mtf(closed_5m, df_4h=df_4h, require_4h_alignment=req_4h)
     cand = mtf.select_best_entry_5m(
         closed_5m, screen,
-        min_screen_score=float(scr_cfg.get("min_screen_score", 58.0)),
-        min_aligned_tfs=int(scr_cfg.get("min_aligned_tfs", 3)),
+        min_screen_score=float(scr_cfg.get("min_screen_score", 52.0)),
+        min_aligned_tfs=int(scr_cfg.get("min_aligned_tfs", 2)),
+        require_4h=req_4h,
     )
 
     atr_5m = float(ind.atr(closed_5m, 14).iloc[-1])
@@ -240,7 +242,7 @@ class TelemetryWorker:
         if now - self.last_5m_fetch >= 20 or not self.klines_5m:
             for sym in symbols:
                 try:
-                    self.klines_5m[sym] = client.klines(sym, "5m", 650)
+                    self.klines_5m[sym] = client.klines(sym, "5m", 950)
                 except Exception:
                     pass
             self.last_5m_fetch = now

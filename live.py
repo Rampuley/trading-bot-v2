@@ -230,9 +230,19 @@ class LiveBot:
         lev = int(pos.get("leverage", 5))
         roe_pct = calc_roe_pct(pos["entry"], cur_price, abs(amount), int(pos["side"]), lev)
         roe_cfg = self.cfg.get("roe_exits", {})
-        early_roe = float(roe_cfg.get("early_invalid_roe_pct", 15.0))
-        be_roe = float(roe_cfg.get("lock_breakeven_at_roe_pct", 18.0))
-        target_roe = float(pos.get("target_roe_pct", roe_cfg.get("target_roe_pct", 30.0)))
+        early_roe = float(roe_cfg.get("early_invalid_roe_pct", 10.0))
+        be_roe = float(roe_cfg.get("lock_breakeven_at_roe_pct", 15.0))
+        target_roe = float(pos.get("target_roe_pct", roe_cfg.get("target_roe_pct", 22.0)))
+        max_hold_min = float(roe_cfg.get("max_hold_minutes", 180.0))
+        held_min = (self.now_ms() - float(pos.get("open_ms", self.now_ms()))) / 60000.0
+
+        # Anti-Swing Time-Stop: tutup otomatis jika durasi melampaui max_hold_minutes (default 180 mnt)
+        if self.use_mtf and max_hold_min > 0 and held_min >= max_hold_min:
+            log.info("%s: TIME-STOP intraday %.0f mnt tercapai (ROE %+.1f%%) -> tutup agar tidak menginap", symbol, held_min, roe_pct)
+            close_side = "SELL" if pos["side"] == 1 else "BUY"
+            self.client.market_order(symbol, close_side, abs(amount), reduce_only=True)
+            self._on_position_closed(symbol, pos, day, reason=f"time_stop_{int(held_min)}m")
+            return
 
         # Jaring pengaman tambahan jika harga sudah melewati target ROE 25-35%
         if self.use_mtf and roe_pct >= target_roe + 1.0:
@@ -302,15 +312,16 @@ class LiveBot:
     # ----------------------------------------------- MTF Screening & 5m Entry
     def scan_and_execute_mtf(self, day):
         scr_cfg = self.cfg.get("screening", {})
-        min_score = float(scr_cfg.get("min_screen_score", 58.0))
-        min_aligned = int(scr_cfg.get("min_aligned_tfs", 3))
+        min_score = float(scr_cfg.get("min_screen_score", 52.0))
+        min_aligned = int(scr_cfg.get("min_aligned_tfs", 2))
+        req_4h = bool(scr_cfg.get("require_4h_alignment", True))
         limit_5m = self.cfg["live"].get("kline_5m_limit", 1000)
 
         candidates = []
         for symbol in self.symbols:
             try:
                 df_5m = self._closed_candles(symbol, "5m", limit_5m)
-                if len(df_5m) < 80:
+                if len(df_5m) < 95:
                     continue
                 last_time = str(df_5m.index[-1])
                 already_checked = self.state["last_bar"].get(symbol) == last_time
@@ -318,7 +329,7 @@ class LiveBot:
 
                 ohlcv_5m = df_5m[["open", "high", "low", "close", "volume"]]
                 df_4h = self._get_4h_closed(symbol)
-                screen = mtf.screen_symbol_mtf(ohlcv_5m, df_4h)
+                screen = mtf.screen_symbol_mtf(ohlcv_5m, df_4h, require_4h_alignment=req_4h)
                 self.state["last_screens"][symbol] = {
                     "bar": last_time,
                     "bias": screen["bias_label"],
@@ -331,7 +342,7 @@ class LiveBot:
                 if already_checked and not self.dry_run:
                     continue
 
-                cand = mtf.select_best_entry_5m(ohlcv_5m, screen, min_score, min_aligned)
+                cand = mtf.select_best_entry_5m(ohlcv_5m, screen, min_score, min_aligned, require_4h=req_4h)
                 age_ms = self.now_ms() - float(df_5m["close_ms"].iloc[-1])
                 log.info(
                     "%s [MTF %s skor %.1f | %d/4 TF | RVOL %.2fx] -> setup 5m: %s",
