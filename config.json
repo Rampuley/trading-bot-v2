@@ -7,7 +7,7 @@
   "screen_timeframes": ["30m", "45m", "1h", "4h"],
 
   "symbols": {
-    "BTCUSDT": { "qty_step": 0.001, "min_qty": 0.001, "min_notional": 50, "tick_size": 0.1 },
+    "BTCUSDT": { "qty_step": 0.0001, "min_qty": 0.0001, "min_notional": 50, "tick_size": 0.1 },
     "ETHUSDT": { "qty_step": 0.001, "min_qty": 0.001, "min_notional": 20, "tick_size": 0.01 },
     "SOLUSDT": { "qty_step": 0.01, "min_qty": 0.01, "min_notional": 5, "tick_size": 0.01 },
     "BNBUSDT": { "qty_step": 0.01, "min_qty": 0.01, "min_notional": 5, "tick_size": 0.01 },
@@ -15,14 +15,15 @@
   },
 
   "risk": {
+    "fixed_margin_usdt": 5.0,
     "risk_per_trade_pct": 2.0,
-    "max_leverage": 10,
+    "min_leverage": 10,
+    "max_leverage": 20,
     "max_open_positions": 3,
     "daily_loss_limit_r": 3,
     "max_consecutive_losses": 3,
     "max_margin_usdt": 5.0,
-    "min_leverage": 10,
-    "max_stop_roe_pct": 55.0,
+    "max_stop_roe_pct": 65.0,
     "target_rr_for_leverage": 1.25
   },
 
@@ -58,7 +59,7 @@
     "start": "2024-01-01",
     "end": "2026-11-30",
     "legacy_4h_start": "2024-01-01",
-    "initial_equity": 1000,
+    "initial_equity": 100,
     "in_sample_fraction": 0.7
   },
 

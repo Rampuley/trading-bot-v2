@@ -39,6 +39,7 @@ from risk import (
     choose_leverage_and_size,
     floor_to_step,
     position_size,
+    size_fixed_margin,
     update_chandelier_trail,
 )
 from strategies import STRATEGIES, resolve_exits
@@ -511,25 +512,37 @@ class LiveBot:
         self.open_compounding_trade(symbol, int(sig["signal"]), float(sig["stop"]), sig["target"], price)
 
     def open_compounding_trade(self, symbol, side, stop, target, ref_price):
-        """Eksekusi compounding 2% ekuitas + Partial TP1 50% (+1.2R -> BE) + TP2 (+3.5R)."""
+        """Eksekusi donchian_power dengan entry tetap $5 (atau compounding % jika fixed_margin_usdt tidak diset)."""
         spec, risk_cfg, exits = self.specs[symbol], self.cfg["risk"], self.exits
         equity = self.client.usdt_balance() if not self.dry_run else float(self.cfg["backtest"]["initial_equity"])
-        lev = int(risk_cfg.get("max_leverage", 10))
-        qty = position_size(
-            equity, ref_price, stop, risk_cfg["risk_per_trade_pct"],
-            lev, spec["qty_step"], spec["min_qty"], spec["min_notional"],
-        )
+        fixed_m = risk_cfg.get("fixed_margin_usdt")
+        if fixed_m and fixed_m > 0:
+            plan = size_fixed_margin(
+                equity, ref_price, stop, fixed_m,
+                min_leverage=risk_cfg.get("min_leverage", 10),
+                max_leverage=risk_cfg.get("max_leverage", 20),
+                max_stop_roe_pct=risk_cfg.get("max_stop_roe_pct", 65.0),
+                qty_step=spec["qty_step"], min_qty=spec["min_qty"], min_notional=spec["min_notional"],
+            )
+            qty = plan["qty"] if plan else 0.0
+            lev = plan["leverage"] if plan else int(risk_cfg.get("min_leverage", 10))
+        else:
+            lev = int(risk_cfg.get("max_leverage", 10))
+            qty = position_size(
+                equity, ref_price, stop, risk_cfg["risk_per_trade_pct"],
+                lev, spec["qty_step"], spec["min_qty"], spec["min_notional"],
+            )
         side_txt = "LONG" if side == 1 else "SHORT"
         if qty == 0:
-            log.info("%s: qty di bawah minimum exchange - dilewati", symbol)
+            log.info("%s: qty di bawah minimum/keamanan exchange untuk margin $%s - dilewati", symbol, fixed_m or "auto")
             return
 
         distance = abs(ref_price - stop)
         preview_tp = ref_price + side * exits["take_profit_r"] * distance if pd.isna(target) else float(target)
         if self.dry_run:
-            log.info("DRY-RUN %s %s [%s] qty=%s lev=%dx @~%.4f SL=%.4f TP=%.4f (risiko %.1f%% = $%.2f)",
-                     symbol, side_txt, self.cfg["strategy"], qty, lev, ref_price, stop, preview_tp,
-                     risk_cfg["risk_per_trade_pct"], qty * distance)
+            log.info("DRY-RUN %s %s [%s] qty=%s lev=%dx margin=$%.2f @~%.4f SL=%.4f TP=%.4f (risiko $%.2f)",
+                     symbol, side_txt, self.cfg["strategy"], qty, lev, (qty * ref_price) / lev,
+                     ref_price, stop, preview_tp, qty * distance)
             return
 
         self.client.set_isolated(symbol)
@@ -587,8 +600,8 @@ class LiveBot:
         self.state["positions"][symbol] = pos
         save_state(self.state)
         msg = (f"{symbol} {side_txt} DIBUKA [{self.cfg['strategy']}] | qty {qty} @ {fill:.4f} | "
-               f"SL {pos['stop']} | TP1 {round_to_tick(partial_price, tick)} | TP2 {pos['target']} | "
-               f"risiko ${pos['risk_amount']:.2f}")
+               f"lev {lev}x (margin ${pos['margin_used']:.2f}) | SL {pos['stop']} | "
+               f"TP1 {round_to_tick(partial_price, tick)} | TP2 {pos['target']} | risiko ${pos['risk_amount']:.2f}")
         log.info(msg)
         notify.send(msg)
 

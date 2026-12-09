@@ -13,11 +13,23 @@ def floor_to_step(value, step):
     return math.floor(value / step + 1e-9) * step
 
 
-def position_size(equity, entry, stop, risk_pct, max_leverage, qty_step, min_qty, min_notional):
-    """Hitung jumlah unit (qty). Return 0 kalau trade tidak layak diambil."""
+def position_size(equity, entry, stop, risk_pct, max_leverage, qty_step, min_qty, min_notional,
+                  fixed_margin_usdt=None, min_leverage=10, max_stop_roe_pct=65.0):
+    """Hitung jumlah unit (qty). Jika fixed_margin_usdt diisi (mis. $5), gunakan margin tetap <= $5.
+    Return 0.0 kalau trade tidak memenuhi minimum atau keamanan bursa."""
     distance = abs(entry - stop)
-    if equity <= 0 or distance <= 0:
+    if equity <= 0 or entry <= 0 or distance <= 0:
         return 0.0
+
+    if fixed_margin_usdt and fixed_margin_usdt > 0:
+        plan = size_fixed_margin(
+            equity, entry, stop, fixed_margin_usdt,
+            min_leverage=min_leverage, max_leverage=max_leverage,
+            max_stop_roe_pct=max_stop_roe_pct,
+            qty_step=qty_step, min_qty=min_qty, min_notional=min_notional,
+        )
+        return plan["qty"] if plan else 0.0
+
     risk_amount = equity * risk_pct / 100.0
     qty = risk_amount / distance
     max_qty = equity * max_leverage / entry  # batas notional
@@ -26,6 +38,49 @@ def position_size(equity, entry, stop, risk_pct, max_leverage, qty_step, min_qty
     if qty < min_qty or qty * entry < min_notional:
         return 0.0
     return qty
+
+
+def size_fixed_margin(equity, entry, stop, margin_usdt, min_leverage=10, max_leverage=20,
+                      max_stop_roe_pct=65.0, qty_step=0.001, min_qty=0.001, min_notional=5.0):
+    """Hitung ukuran posisi & leverage aman untuk entry margin tetap (mis. $5 per trade)."""
+    distance = abs(entry - stop)
+    if equity <= 0 or entry <= 0 or distance <= 0:
+        return None
+    margin = min(float(margin_usdt), equity * 0.95)
+    if margin <= 0:
+        return None
+
+    stop_pct = distance / entry
+    safe_lev = max(1, int(math.floor(max_stop_roe_pct / max(stop_pct * 100.0, 0.05))))
+    lev = min(int(min_leverage), safe_lev, int(max_leverage))
+    if lev < 1:
+        return None
+
+    need_notional = max(float(min_notional), float(min_qty) * entry)
+    if margin * lev < need_notional:
+        needed = int(math.ceil(need_notional / margin * 1.02))
+        if needed > min(int(max_leverage), safe_lev):
+            return None
+        lev = needed
+
+    raw_qty = (margin * lev) / entry
+    qty = round(floor_to_step(raw_qty, qty_step), 10)
+    if qty < min_qty or qty * entry < min_notional:
+        # Coba naikkan 1 tingkat leverage jika masih dalam batas aman karena pembulatan qty_step
+        if lev + 2 <= min(int(max_leverage), safe_lev):
+            lev += 2
+            qty = round(floor_to_step((margin * lev) / entry, qty_step), 10)
+        if qty < min_qty or qty * entry < min_notional:
+            return None
+
+    actual_margin = (qty * entry) / lev
+    return {
+        "qty": qty,
+        "leverage": lev,
+        "margin_used": round(actual_margin, 4),
+        "risk_usdt": round(qty * distance, 4),
+        "stop_roe_pct": round((qty * distance) / actual_margin * 100.0, 1) if actual_margin else 0.0,
+    }
 
 
 def choose_leverage_and_size(equity, entry, stop, spec, risk_cfg, roe_cfg, score=75.0):

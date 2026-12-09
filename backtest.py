@@ -65,9 +65,14 @@ def try_open(symbol, pending, row, time, equity, cfg):
     if distance <= 0:
         return None  # harga sudah gap melewati stop
 
-    qty = position_size(equity, entry, stop, risk_cfg["risk_per_trade_pct"],
-                        risk_cfg["max_leverage"], spec["qty_step"],
-                        spec["min_qty"], spec["min_notional"])
+    qty = position_size(
+        equity, entry, stop, risk_cfg["risk_per_trade_pct"],
+        risk_cfg["max_leverage"], spec["qty_step"],
+        spec["min_qty"], spec["min_notional"],
+        fixed_margin_usdt=risk_cfg.get("fixed_margin_usdt"),
+        min_leverage=risk_cfg.get("min_leverage", 10),
+        max_stop_roe_pct=risk_cfg.get("max_stop_roe_pct", 65.0),
+    )
     if qty == 0:
         return None
 
@@ -466,8 +471,7 @@ def main():
     bt = cfg["backtest"]
     start = args.start or bt.get("legacy_4h_start", "2024-01-01")
     end = args.end or bt["end"]
-    initial = float(bt["initial_equity"]) if args.start else 1000.0
-    cfg["backtest"]["initial_equity"] = initial
+    initial = float(bt["initial_equity"])
     names = [args.strategy] if args.strategy else list(STRATEGIES)
     symbols_4h = list(cfg["symbols"].keys())
 

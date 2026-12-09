@@ -123,9 +123,11 @@
     const openCount = (snap.open_positions || []).length;
     const isComp = cfg.engine === "4h_compounding";
     el("slot-text").textContent = `Slot ${openCount}/${cfg.max_open_positions || 3}`;
-    el("risk-rule-note").textContent = isComp
-      ? `Compounding ${cfg.risk_per_trade_pct || 2}% · Maks ${cfg.max_leverage || 10}x`
-      : `Margin maks $${cfg.max_margin_usdt || 5} · Lev maks ${cfg.max_leverage || 35}x`;
+    el("risk-rule-note").textContent = cfg.fixed_margin_usdt
+      ? `Entry $${cfg.fixed_margin_usdt}/trade · Lev 10-${cfg.max_leverage || 20}x`
+      : (isComp
+          ? `Compounding ${cfg.risk_per_trade_pct || 2}% · Maks ${cfg.max_leverage || 10}x`
+          : `Margin maks $${cfg.max_margin_usdt || 5} · Lev maks ${cfg.max_leverage || 35}x`);
 
     const maxConsec = Number(cfg.max_consecutive_losses || 3);
     const consec = Number(acc.consecutive_losses || 0);
@@ -302,9 +304,9 @@
     const isCompPv = item.mode === "4h_compounding";
     const qtyNote = pv.qty > 0
       ? (isCompPv
-          ? `${pv.qty} koin · Risiko ${pv.risk_pct}% ($${pv.risk_usdt.toFixed(2)}) · Margin $${pv.margin_usdt.toFixed(2)}`
+          ? `${pv.qty} koin · Lev ${pv.leverage}x · Margin $${pv.margin_usdt.toFixed(2)} (risiko $${pv.risk_usdt.toFixed(2)})`
           : `${pv.qty} koin · Lev ${pv.leverage}x · Margin $${pv.margin_usdt.toFixed(2)}`)
-      : "Di bawah minimum notional exchange";
+      : "Jarak SL 4h saat ini terlalu lebar untuk batas aman margin $5";
 
     prevBox.innerHTML = `
       <div class="pos-card">

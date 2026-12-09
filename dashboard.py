@@ -20,7 +20,7 @@ import indicators as ind
 import mtf_screener as mtf
 from binance_client import BinanceFutures
 from live import load_env
-from risk import calc_roe_pct, choose_leverage_and_size, position_size
+from risk import calc_roe_pct, choose_leverage_and_size, position_size, size_fixed_margin
 from strategies import STRATEGIES, add_htf, resolve_exits
 
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -104,11 +104,23 @@ def compute_4h_power_radar(symbol, raw_4h, ticker_price, cfg, equity):
     spec = cfg["symbols"][symbol]
     risk_cfg = cfg["risk"]
     exits = resolve_exits(cfg)
-    lev = int(risk_cfg.get("max_leverage", 10))
-    qty = position_size(
-        equity, ticker_price, sim_stop, risk_cfg["risk_per_trade_pct"],
-        lev, spec["qty_step"], spec["min_qty"], spec["min_notional"],
-    )
+    fixed_m = risk_cfg.get("fixed_margin_usdt")
+    if fixed_m and fixed_m > 0:
+        plan = size_fixed_margin(
+            equity, ticker_price, sim_stop, fixed_m,
+            min_leverage=risk_cfg.get("min_leverage", 10),
+            max_leverage=risk_cfg.get("max_leverage", 20),
+            max_stop_roe_pct=risk_cfg.get("max_stop_roe_pct", 65.0),
+            qty_step=spec["qty_step"], min_qty=spec["min_qty"], min_notional=spec["min_notional"],
+        )
+        qty = plan["qty"] if plan else 0.0
+        lev = plan["leverage"] if plan else int(risk_cfg.get("min_leverage", 10))
+    else:
+        lev = int(risk_cfg.get("max_leverage", 10))
+        qty = position_size(
+            equity, ticker_price, sim_stop, risk_cfg["risk_per_trade_pct"],
+            lev, spec["qty_step"], spec["min_qty"], spec["min_notional"],
+        )
     stop_dist = abs(ticker_price - sim_stop)
     tp1 = ticker_price + bias_side * exits["partial_at_r"] * stop_dist
     tp2 = ticker_price + bias_side * exits["take_profit_r"] * stop_dist
@@ -285,7 +297,7 @@ def compute_symbol_radar(symbol, raw_5m, raw_4h, ticker_price, cfg, equity):
 def load_backtest_bundle(cfg):
     summary_rows = read_cached(os.path.join(RESULTS_DIR, "summary.csv"), lambda p: load_csv_rows(p, 50)) or []
     curves = {}
-    initial_4h = 1000.0
+    initial_4h = float(cfg.get("backtest", {}).get("initial_equity", 50))
 
     for strat in STRATEGIES:
         path = os.path.join(RESULTS_DIR, f"trades_{strat}.csv")
@@ -429,6 +441,7 @@ class TelemetryWorker:
                 "strategy": cfg.get("strategy", "donchian_power"),
                 "timeframe": cfg.get("entry_timeframe", "5m") if is_mtf else cfg.get("timeframe", "4h"),
                 "htf_timeframe": "/".join(cfg.get("screen_timeframes", ["30m", "45m", "1h", "4h"])) if is_mtf else cfg.get("htf_timeframe", "1D"),
+                "fixed_margin_usdt": cfg.get("risk", {}).get("fixed_margin_usdt", 5.0),
                 "risk_per_trade_pct": cfg.get("risk", {}).get("risk_per_trade_pct", 2.0),
                 "max_margin_usdt": cfg.get("risk", {}).get("max_margin_usdt", 5.0),
                 "max_leverage": cfg.get("risk", {}).get("max_leverage", 10),
