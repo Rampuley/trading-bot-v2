@@ -122,8 +122,8 @@ class LiveBot:
         self.client = client
         self.dry_run = dry_run
         self.symbols = list(cfg["symbols"])
-        self.use_mtf = cfg.get("engine", "mtf_5m") == "mtf_5m"
-        self.strategy = STRATEGIES.get(cfg.get("strategy"), STRATEGIES["donchian_strict"])
+        self.use_mtf = cfg.get("engine") == "mtf_5m"
+        self.strategy = STRATEGIES.get(cfg.get("strategy"), STRATEGIES["donchian_power"])
         self.exits = resolve_exits(cfg)
         self.state = load_state()
         risk_cfg = cfg["risk"]
@@ -177,7 +177,8 @@ class LiveBot:
         try:
             with open(cfg_path, encoding="utf-8") as f:
                 self.cfg = json.load(f)
-            self.use_mtf = self.cfg.get("engine", "mtf_5m") == "mtf_5m"
+            self.use_mtf = self.cfg.get("engine") == "mtf_5m"
+            self.strategy = STRATEGIES.get(self.cfg.get("strategy"), STRATEGIES["donchian_power"])
             self.exits = resolve_exits(self.cfg)
         except Exception as e:
             log.warning("Gagal memuat ulang config.json: %s", e)
@@ -222,6 +223,19 @@ class LiveBot:
 
         if amount == 0:
             self._on_position_closed(symbol, pos, day, reason="server_sl_or_tp")
+            return
+
+        # Mode 4h Compounding: cek apakah Partial TP1 (50% di +1.2R) sudah terisi -> geser SL ke breakeven
+        if not self.use_mtf:
+            step = self.specs[symbol]["qty_step"]
+            if not pos.get("partial_done") and pos.get("tp1_id") and abs(amount) < pos["qty"] - step / 2:
+                pos["partial_done"] = True
+                log.info("%s: Partial TP1 (+%.1fR) terisi (sisa %.6f)", symbol, self.exits.get("partial_at_r", 1.2), abs(amount))
+                if self.exits.get("breakeven_after_partial", True):
+                    self._move_stop(symbol, pos, pos["entry"])
+                    pos["be_locked"] = True
+                    log.info("%s: SL dipindah ke breakeven %.4f", symbol, pos["entry"])
+                notify.send(f"{symbol}: Partial TP1 terisi, SL dipindah ke breakeven")
             return
 
         # Cek ROE berjalan pada posisi terbuka
@@ -480,19 +494,103 @@ class LiveBot:
                 self._move_stop(symbol, pos, new_stop)
 
         sig = self.strategy(ohlcv, self.cfg["htf_timeframe"]).iloc[-1]
+        price = float(df["close"].iloc[-1])
+        log.info("%s [%s %s] candle %s close %.4f -> sinyal %d",
+                 symbol, self.cfg.get("strategy"), self.cfg["timeframe"], last_time, price, int(sig["signal"]))
         if sig["signal"] == 0:
             return
-        if self.now_ms() - df["close_ms"].iloc[-1] > MAX_HTF_AGE_MS:
+        if self.now_ms() - df["close_ms"].iloc[-1] > MAX_HTF_AGE_MS and not self.dry_run:
+            log.info("%s: sinyal %s kedaluwarsa - dilewati", symbol, self.cfg["timeframe"])
             return
-        if symbol in self.state["positions"] or len(self.state["positions"]) >= self.cfg["risk"]["max_open_positions"]:
+        if symbol in self.state["positions"] or self.state["foreign"].get(symbol):
+            return
+        if len(self.state["positions"]) >= self.cfg["risk"]["max_open_positions"]:
             return
         if not self.guard.can_open(day):
             return
-        cand = {
-            "symbol": symbol, "side": int(sig["signal"]), "setup": self.cfg["strategy"],
-            "entry": float(df["close"].iloc[-1]), "stop": float(sig["stop"]), "combined_score": 75.0,
+        self.open_compounding_trade(symbol, int(sig["signal"]), float(sig["stop"]), sig["target"], price)
+
+    def open_compounding_trade(self, symbol, side, stop, target, ref_price):
+        """Eksekusi compounding 2% ekuitas + Partial TP1 50% (+1.2R -> BE) + TP2 (+3.5R)."""
+        spec, risk_cfg, exits = self.specs[symbol], self.cfg["risk"], self.exits
+        equity = self.client.usdt_balance() if not self.dry_run else float(self.cfg["backtest"]["initial_equity"])
+        lev = int(risk_cfg.get("max_leverage", 10))
+        qty = position_size(
+            equity, ref_price, stop, risk_cfg["risk_per_trade_pct"],
+            lev, spec["qty_step"], spec["min_qty"], spec["min_notional"],
+        )
+        side_txt = "LONG" if side == 1 else "SHORT"
+        if qty == 0:
+            log.info("%s: qty di bawah minimum exchange - dilewati", symbol)
+            return
+
+        distance = abs(ref_price - stop)
+        preview_tp = ref_price + side * exits["take_profit_r"] * distance if pd.isna(target) else float(target)
+        if self.dry_run:
+            log.info("DRY-RUN %s %s [%s] qty=%s lev=%dx @~%.4f SL=%.4f TP=%.4f (risiko %.1f%% = $%.2f)",
+                     symbol, side_txt, self.cfg["strategy"], qty, lev, ref_price, stop, preview_tp,
+                     risk_cfg["risk_per_trade_pct"], qty * distance)
+            return
+
+        self.client.set_isolated(symbol)
+        self.client.set_leverage(symbol, lev)
+        open_side, close_side = ("BUY", "SELL") if side == 1 else ("SELL", "BUY")
+        res = self.client.market_order(symbol, open_side, qty)
+        fill = float(res.get("avgPrice") or 0) or ref_price
+        qty = float(res.get("executedQty") or qty)
+        open_ms = int(res.get("updateTime") or self.now_ms()) - 1000
+
+        distance = (fill - stop) * side
+        if pd.isna(target):
+            target = fill + side * exits["take_profit_r"] * distance
+        if distance <= 0 or (target - fill) * side <= 0:
+            log.warning("%s: fill %.4f sudah melewati stop/target - tutup kembali", symbol, fill)
+            self.client.market_order(symbol, close_side, qty, reduce_only=True)
+            return
+
+        tick = spec["tick_size"]
+        try:
+            sl = self.client.conditional_order(
+                symbol, close_side, "STOP_MARKET", round_to_tick(stop, tick), close_position=True
+            )
+        except BinanceError as e:
+            log.error("%s: GAGAL pasang SL (%s) - posisi ditutup demi keamanan", symbol, e)
+            self.client.market_order(symbol, close_side, qty, reduce_only=True)
+            notify.send(f"{symbol}: gagal pasang SL, posisi ditutup")
+            return
+
+        pos = {
+            "side": side, "setup": self.cfg["strategy"], "leverage": lev,
+            "margin_used": round((fill * qty) / lev, 4),
+            "entry": fill, "stop": round_to_tick(stop, tick), "initial_stop": round_to_tick(stop, tick),
+            "target": round_to_tick(float(target), tick), "qty": qty,
+            "risk_amount": round(qty * distance, 4),
+            "peak": fill, "open_ms": open_ms, "partial_done": False, "be_locked": False,
+            "sl_id": sl.get("algoId"), "tp1_id": None, "tp2_id": None,
         }
-        self.open_mtf_trade(cand)
+
+        partial_price = fill + side * exits["partial_at_r"] * distance
+        part_qty = round(floor_to_step(qty * exits["partial_fraction"], spec["qty_step"]), 10)
+        try:
+            if (partial_price - fill) * side < (target - fill) * side and part_qty >= spec["min_qty"]:
+                tp1 = self.client.conditional_order(
+                    symbol, close_side, "TAKE_PROFIT_MARKET", round_to_tick(partial_price, tick), qty=part_qty
+                )
+                pos["tp1_id"] = tp1.get("algoId")
+            tp2 = self.client.conditional_order(
+                symbol, close_side, "TAKE_PROFIT_MARKET", round_to_tick(float(target), tick), close_position=True
+            )
+            pos["tp2_id"] = tp2.get("algoId")
+        except BinanceError as e:
+            log.warning("%s: TP gagal dipasang (%s) - tetap dilindungi SL", symbol, e)
+
+        self.state["positions"][symbol] = pos
+        save_state(self.state)
+        msg = (f"{symbol} {side_txt} DIBUKA [{self.cfg['strategy']}] | qty {qty} @ {fill:.4f} | "
+               f"SL {pos['stop']} | TP1 {round_to_tick(partial_price, tick)} | TP2 {pos['target']} | "
+               f"risiko ${pos['risk_amount']:.2f}")
+        log.info(msg)
+        notify.send(msg)
 
 
 def verify_testnet_order_lifecycle(bot, symbol):

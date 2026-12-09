@@ -20,8 +20,8 @@ import indicators as ind
 import mtf_screener as mtf
 from binance_client import BinanceFutures
 from live import load_env
-from risk import calc_roe_pct, choose_leverage_and_size
-from strategies import STRATEGIES
+from risk import calc_roe_pct, choose_leverage_and_size, position_size
+from strategies import STRATEGIES, add_htf, resolve_exits
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 WEB_DIR = os.path.join(HERE, "web")
@@ -70,6 +70,106 @@ def _to_df(raw):
     df = pd.DataFrame([r[:6] for r in raw], columns=["time", "open", "high", "low", "close", "volume"]).astype(float)
     df.index = pd.to_datetime(df["time"].astype("int64"), unit="ms", utc=True)
     return df[["open", "high", "low", "close", "volume"]]
+
+
+def compute_4h_power_radar(symbol, raw_4h, ticker_price, cfg, equity):
+    """Radar untuk mode 4h_compounding (donchian_power + compounding 2% ekuitas)."""
+    df_4h = _to_df(raw_4h)
+    closed = df_4h.iloc[:-1]
+    d = add_htf(closed, cfg.get("htf_timeframe", "1D"))
+    d["atr"] = ind.atr(d, 14)
+    d["adx"] = ind.adx(d, 14)
+    d["rsi"] = ind.rsi(d["close"], 14)
+
+    hi_30 = float(d["high"].iloc[-30:].max())
+    lo_30 = float(d["low"].iloc[-30:].min())
+    ema200 = float(d["htf_ema200"].iloc[-1]) if pd.notna(d["htf_ema200"].iloc[-1]) else None
+    atr_val = float(d["atr"].iloc[-1]) if pd.notna(d["atr"].iloc[-1]) else 0.0
+    adx_now = float(d["adx"].iloc[-1]) if pd.notna(d["adx"].iloc[-1]) else 0.0
+    adx_prev = float(d["adx"].iloc[-3]) if len(d) >= 3 and pd.notna(d["adx"].iloc[-3]) else adx_now
+    adx_rising = adx_now > adx_prev
+    rsi_val = float(d["rsi"].iloc[-1]) if pd.notna(d["rsi"].iloc[-1]) else 50.0
+    vol_avg = float(d["volume"].iloc[-20:].mean())
+    vol_ratio = round(float(d["volume"].iloc[-1] / vol_avg), 2) if vol_avg > 0 else 1.0
+
+    bias_side = 1 if (ema200 is None or ticker_price > ema200) else -1
+    bias_label = "LONG" if bias_side == 1 else "SHORT"
+    span = max(hi_30 - lo_30, 1e-9)
+    channel_pos = max(0.0, min(100.0, (ticker_price - lo_30) / span * 100.0))
+
+    trigger = hi_30 if bias_side == 1 else lo_30
+    dist_pct = ((hi_30 - ticker_price) if bias_side == 1 else (ticker_price - lo_30)) / ticker_price * 100.0
+    sim_stop = ticker_price - bias_side * 2.0 * atr_val
+
+    spec = cfg["symbols"][symbol]
+    risk_cfg = cfg["risk"]
+    exits = resolve_exits(cfg)
+    lev = int(risk_cfg.get("max_leverage", 10))
+    qty = position_size(
+        equity, ticker_price, sim_stop, risk_cfg["risk_per_trade_pct"],
+        lev, spec["qty_step"], spec["min_qty"], spec["min_notional"],
+    )
+    stop_dist = abs(ticker_price - sim_stop)
+    tp1 = ticker_price + bias_side * exits["partial_at_r"] * stop_dist
+    tp2 = ticker_price + bias_side * exits["take_profit_r"] * stop_dist
+    margin_used = (qty * ticker_price / lev) if lev > 0 else 0.0
+
+    recent = df_4h.iloc[-54:]
+    candles = [
+        {
+            "t": ts.astimezone(WIB).strftime("%d %b %H:%M"),
+            "o": round(float(r["open"]), 6),
+            "h": round(float(r["high"]), 6),
+            "l": round(float(r["low"]), 6),
+            "c": round(float(r["close"]), 6),
+        }
+        for ts, r in recent.iterrows()
+    ]
+    if candles:
+        candles[-1]["c"] = round(ticker_price, 6)
+
+    change_24h = 0.0
+    if len(closed) >= 6 and closed["close"].iloc[-6] > 0:
+        change_24h = (ticker_price / float(closed["close"].iloc[-6]) - 1.0) * 100.0
+
+    adx_txt = f"ADX {adx_now:.1f} {'↑ Naik' if adx_rising else '↓ Turun'}"
+    ema_txt = f"EMA200 1D ${ema200:,.2f}" if ema200 and ema200 >= 10 else (f"EMA200 1D ${ema200:.4f}" if ema200 else "EMA200 —")
+    ready = dist_pct <= 0 and adx_rising and vol_ratio >= 1.2
+
+    return {
+        "symbol": symbol,
+        "mode": "4h_compounding",
+        "price": ticker_price,
+        "change_24h_pct": round(change_24h, 2),
+        "donchian_high": round(hi_30, 6),
+        "donchian_low": round(lo_30, 6),
+        "channel_pos_pct": round(channel_pos, 1),
+        "atr": round(atr_val, 6),
+        "rsi": round(rsi_val, 1),
+        "vol_ratio": vol_ratio,
+        "bias": bias_label,
+        "adx_rising": adx_rising,
+        "dist_to_trigger_pct": round(dist_pct, 2),
+        "trigger_price": round(trigger, 6),
+        "tf_summary": f"{ema_txt} · {adx_txt}",
+        "active_setup": cfg.get("strategy", "donchian_power") if ready else None,
+        "preview": {
+            "side": bias_label,
+            "setup": cfg.get("strategy", "donchian_power"),
+            "entry": round(ticker_price, 6),
+            "stop": round(sim_stop, 6),
+            "tp1": round(tp1, 6),
+            "tp2": round(tp2, 6),
+            "qty": qty,
+            "leverage": lev,
+            "margin_usdt": round(margin_used, 2),
+            "partial_r": exits["partial_at_r"],
+            "target_r": exits["take_profit_r"],
+            "risk_pct": risk_cfg["risk_per_trade_pct"],
+            "risk_usdt": round(qty * stop_dist, 2),
+        },
+        "candles": candles,
+    }
 
 
 def compute_symbol_radar(symbol, raw_5m, raw_4h, ticker_price, cfg, equity):
@@ -197,10 +297,10 @@ def load_backtest_bundle(cfg):
             pts.append({"t": str(r.get("close_time", ""))[:10], "eq": float(r.get("equity", initial_4h))})
         curves[strat] = pts
 
+    active_strat = cfg.get("strategy", "donchian_power")
+    strat_trades = read_cached(os.path.join(RESULTS_DIR, f"trades_{active_strat}.csv"), lambda p: load_csv_rows(p, 120))
     mtf_trades = read_cached(os.path.join(RESULTS_DIR, "trades_mtf_auto.csv"), lambda p: load_csv_rows(p, 120))
-    recent_bt = mtf_trades if mtf_trades else (
-        read_cached(os.path.join(RESULTS_DIR, "trades_donchian_strict.csv"), lambda p: load_csv_rows(p, 120)) or []
-    )
+    recent_bt = strat_trades if (cfg.get("engine") != "mtf_5m" and strat_trades) else (mtf_trades or strat_trades or [])
 
     return {
         "initial_equity": initial_4h,
@@ -230,16 +330,17 @@ class TelemetryWorker:
 
         now = time.time()
         symbols = list(cfg.get("symbols", {}).keys())
+        is_mtf = cfg.get("engine") == "mtf_5m"
 
-        if now - self.last_4h_fetch >= 120 or not self.klines_4h:
+        if now - self.last_4h_fetch >= (120 if is_mtf else 45) or not self.klines_4h:
             for sym in symbols:
                 try:
-                    self.klines_4h[sym] = client.klines(sym, "4h", 200)
+                    self.klines_4h[sym] = client.klines(sym, "4h", 200 if is_mtf else 1500)
                 except Exception:
                     pass
             self.last_4h_fetch = now
 
-        if now - self.last_5m_fetch >= 20 or not self.klines_5m:
+        if is_mtf and (now - self.last_5m_fetch >= 20 or not self.klines_5m):
             for sym in symbols:
                 try:
                     self.klines_5m[sym] = client.klines(sym, "5m", 950)
@@ -274,10 +375,17 @@ class TelemetryWorker:
 
         radar = []
         for sym in symbols:
-            r5 = self.klines_5m.get(sym)
             px = prices.get(sym)
-            if r5 and px is not None:
-                radar.append(compute_symbol_radar(sym, r5, self.klines_4h.get(sym), px, cfg, equity))
+            if px is None:
+                continue
+            if is_mtf:
+                r5 = self.klines_5m.get(sym)
+                if r5:
+                    radar.append(compute_symbol_radar(sym, r5, self.klines_4h.get(sym), px, cfg, equity))
+            else:
+                r4 = self.klines_4h.get(sym)
+                if r4 and len(r4) > 55:
+                    radar.append(compute_4h_power_radar(sym, r4, px, cfg, equity))
 
         open_positions = []
         unrealized_total = 0.0
@@ -317,17 +425,19 @@ class TelemetryWorker:
             "server_time_wib": datetime.now(WIB).strftime("%d %b %Y · %H:%M:%S WIB"),
             "has_api_keys": has_keys,
             "config": {
-                "strategy": cfg.get("strategy", "mtf_auto"),
-                "timeframe": cfg.get("entry_timeframe", "5m"),
-                "htf_timeframe": "/".join(cfg.get("screen_timeframes", ["30m", "45m", "1h", "4h"])),
+                "engine": cfg.get("engine", "4h_compounding"),
+                "strategy": cfg.get("strategy", "donchian_power"),
+                "timeframe": cfg.get("entry_timeframe", "5m") if is_mtf else cfg.get("timeframe", "4h"),
+                "htf_timeframe": "/".join(cfg.get("screen_timeframes", ["30m", "45m", "1h", "4h"])) if is_mtf else cfg.get("htf_timeframe", "1D"),
+                "risk_per_trade_pct": cfg.get("risk", {}).get("risk_per_trade_pct", 2.0),
                 "max_margin_usdt": cfg.get("risk", {}).get("max_margin_usdt", 5.0),
-                "max_leverage": cfg.get("risk", {}).get("max_leverage", 35),
-                "max_open_positions": cfg.get("risk", {}).get("max_open_positions", 2),
+                "max_leverage": cfg.get("risk", {}).get("max_leverage", 10),
+                "max_open_positions": cfg.get("risk", {}).get("max_open_positions", 3),
                 "daily_loss_limit_r": cfg.get("risk", {}).get("daily_loss_limit_r", 3),
                 "max_consecutive_losses": cfg.get("risk", {}).get("max_consecutive_losses", 3),
-                "early_roe_pct": cfg.get("roe_exits", {}).get("early_invalid_roe_pct", 15.0),
-                "target_roe_low": cfg.get("roe_exits", {}).get("target_roe_low_pct", 25.0),
-                "target_roe_high": cfg.get("roe_exits", {}).get("target_roe_high_pct", 35.0),
+                "early_roe_pct": cfg.get("roe_exits", {}).get("early_invalid_roe_pct", 10.0),
+                "target_roe_low": cfg.get("roe_exits", {}).get("target_roe_low_pct", 20.0),
+                "target_roe_high": cfg.get("roe_exits", {}).get("target_roe_high_pct", 25.0),
             },
             "account": {
                 "equity": equity,

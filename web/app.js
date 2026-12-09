@@ -14,6 +14,7 @@
   };
 
   const STRAT_COLORS = {
+    donchian_power: "#10b981",
     trend_runner: "#eab308",
     donchian_breakout: "#14b8a6",
     donchian_strict: "#a855f7",
@@ -120,8 +121,11 @@
     }
 
     const openCount = (snap.open_positions || []).length;
-    el("slot-text").textContent = `Slot ${openCount}/${cfg.max_open_positions || 2}`;
-    el("risk-rule-note").textContent = `Margin maks $${cfg.max_margin_usdt || 5} · Lev maks ${cfg.max_leverage || 35}x`;
+    const isComp = cfg.engine === "4h_compounding";
+    el("slot-text").textContent = `Slot ${openCount}/${cfg.max_open_positions || 3}`;
+    el("risk-rule-note").textContent = isComp
+      ? `Compounding ${cfg.risk_per_trade_pct || 2}% · Maks ${cfg.max_leverage || 10}x`
+      : `Margin maks $${cfg.max_margin_usdt || 5} · Lev maks ${cfg.max_leverage || 35}x`;
 
     const maxConsec = Number(cfg.max_consecutive_losses || 3);
     const consec = Number(acc.consecutive_losses || 0);
@@ -195,10 +199,12 @@
       row.classList.toggle("selected", item.symbol === state.selectedSymbol);
       row.querySelector(".sym-code").textContent = item.symbol;
       const biasEl = row.querySelector(".bias-tag");
-      biasEl.textContent = `MTF ${item.bias} · ${item.aligned_tfs || 0}/4 TF`;
+      biasEl.textContent = item.mode === "4h_compounding"
+        ? `Tren 1D ${item.bias}`
+        : `MTF ${item.bias} · ${item.aligned_tfs || 0}/4 TF`;
       biasEl.className = `bias-tag bias-${item.bias}`;
       row.querySelector(".sym-sub").textContent =
-        `${item.tf_summary || ""} · RVOL ${item.vol_ratio}x`;
+        `${item.tf_summary || ""} · Vol ${item.vol_ratio}x`;
 
       const priceCell = row.querySelector(".price-cell");
       const prev = state.lastPrices[item.symbol];
@@ -225,14 +231,18 @@
 
       const distEl = row.querySelector(".trigger-dist");
       if (item.active_setup) {
-        distEl.textContent = `SETUP AKTIF: ${item.active_setup}`;
+        distEl.textContent = `BREAKOUT SIAP: ${item.active_setup}`;
         distEl.className = "trigger-dist pos";
+      } else if (item.mode === "4h_compounding") {
+        distEl.textContent = `${Number(item.dist_to_trigger_pct || 0).toFixed(2)}% ke pemicu ${item.bias}`;
+        distEl.className = "trigger-dist";
       } else {
         distEl.textContent = `Skor MTF ${Number(item.mtf_score || 0).toFixed(1)} / 100`;
         distEl.className = "trigger-dist";
       }
-      row.querySelector(".trigger-meta").textContent =
-        `Entry 5m · RSI ${item.rsi} · Vol ${item.vol_ratio}x`;
+      row.querySelector(".trigger-meta").textContent = item.mode === "4h_compounding"
+        ? `Pemicu $${fmtPrice(item.trigger_price)} · Vol ≥1.2x (${item.vol_ratio}x)`
+        : `Entry 5m · RSI ${item.rsi} · Vol ${item.vol_ratio}x`;
     });
   }
 
@@ -289,22 +299,25 @@
       return;
     }
     const pv = item.preview;
+    const isCompPv = item.mode === "4h_compounding";
     const qtyNote = pv.qty > 0
-      ? `${pv.qty} koin · Lev ${pv.leverage}x · Margin $${pv.margin_usdt.toFixed(2)}`
-      : "Menunggu jarak SL yang pas untuk batas margin $5";
+      ? (isCompPv
+          ? `${pv.qty} koin · Risiko ${pv.risk_pct}% ($${pv.risk_usdt.toFixed(2)}) · Margin $${pv.margin_usdt.toFixed(2)}`
+          : `${pv.qty} koin · Lev ${pv.leverage}x · Margin $${pv.margin_usdt.toFixed(2)}`)
+      : "Di bawah minimum notional exchange";
 
     prevBox.innerHTML = `
       <div class="pos-card">
         <div class="pos-top">
-          <span>Setup: <strong>${esc(pv.setup)}</strong></span>
+          <span>Strategi: <strong>${esc(pv.setup)}</strong></span>
           <span class="bias-tag bias-${pv.side}">${pv.side} ${pv.leverage ? pv.leverage + "x" : ""}</span>
         </div>
         <div class="sym-sub" style="margin-bottom: 8px;">Alokasi: <strong style="color: var(--ink)">${esc(qtyNote)}</strong></div>
         <div class="ruler-grid">
-          <div class="ruler-item"><span>Stop (-${pv.stop_roe_pct}% ROE)</span><strong class="neg">$${fmtPrice(pv.stop)}</strong></div>
-          <div class="ruler-item"><span>Entry 5m</span><strong>$${fmtPrice(pv.entry)}</strong></div>
-          <div class="ruler-item"><span>Jaga ≥15% ROE</span><strong class="warn">$${fmtPrice(pv.tp1)}</strong></div>
-          <div class="ruler-item"><span>TP +${pv.target_roe_pct}% ROE</span><strong class="pos">$${fmtPrice(pv.tp2)}</strong></div>
+          <div class="ruler-item"><span>${isCompPv ? "Stop (2×ATR)" : `Stop (-${pv.stop_roe_pct}% ROE)`}</span><strong class="neg">$${fmtPrice(pv.stop)}</strong></div>
+          <div class="ruler-item"><span>Harga Saat Ini</span><strong>$${fmtPrice(pv.entry)}</strong></div>
+          <div class="ruler-item"><span>${isCompPv ? `Partial +${pv.partial_r}R` : "Jaga ≥10% ROE"}</span><strong class="warn">$${fmtPrice(pv.tp1)}</strong></div>
+          <div class="ruler-item"><span>${isCompPv ? `Target +${pv.target_r}R` : `TP +${pv.target_roe_pct}% ROE`}</span><strong class="pos">$${fmtPrice(pv.tp2)}</strong></div>
         </div>
       </div>
     `;
@@ -476,7 +489,7 @@
       const pts = curves[name];
       if (pts.length < 2) return;
       ctx.strokeStyle = STRAT_COLORS[name] || "#94a3b8";
-      ctx.lineWidth = name === "donchian_breakout" ? 2.4 : 1.4;
+      ctx.lineWidth = name === "donchian_power" ? 2.6 : 1.4;
       ctx.beginPath();
       pts.forEach((pt, i) => {
         const x = pad.left + (i / (pts.length - 1)) * plotW;
@@ -523,7 +536,7 @@
           <tbody>
             ${rows.map((r) => {
               const exp = Number(r.expectancy_R || 0);
-              const hi = r.strategy === "donchian_breakout" && r.period === "FULL" ? "row-highlight" : "";
+              const hi = r.strategy === "donchian_power" && r.period === "FULL" ? "row-highlight" : "";
               return `<tr class="${hi}">
                 <td><strong>${esc(r.strategy)}</strong></td>
                 <td>${esc(r.period)}</td>

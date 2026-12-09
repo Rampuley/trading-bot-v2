@@ -425,7 +425,7 @@ def summarize(trades, curve=None, initial=None):
 
 def main():
     parser = argparse.ArgumentParser(description="Backtest strategi trading bot v2")
-    parser.add_argument("--mode", choices=["mtf", "4h"], default="mtf", help="mtf (5m + 30m/45m/1h/4h) atau 4h klasik")
+    parser.add_argument("--mode", choices=["mtf", "4h"], help="mtf (5m) atau 4h compounding (default ikut config.engine)")
     parser.add_argument("--strategy", choices=list(STRATEGIES), help="khusus --mode 4h: satu strategi saja")
     parser.add_argument("--start")
     parser.add_argument("--end")
@@ -435,8 +435,9 @@ def main():
 
     cfg = load_config()
     os.makedirs(RESULTS_DIR, exist_ok=True)
+    mode = args.mode or ("mtf" if cfg.get("engine") == "mtf_5m" else "4h")
 
-    if args.mode == "mtf" and not args.strategy:
+    if mode == "mtf" and not args.strategy:
         bt = cfg["backtest"]
         start = args.start or bt["start"]
         end = args.end or bt["end"]
@@ -468,7 +469,7 @@ def main():
     initial = float(bt["initial_equity"]) if args.start else 1000.0
     cfg["backtest"]["initial_equity"] = initial
     names = [args.strategy] if args.strategy else list(STRATEGIES)
-    symbols_4h = [s for s in cfg["symbols"] if s in ("BTCUSDT", "ETHUSDT", "SOLUSDT")]
+    symbols_4h = list(cfg["symbols"].keys())
 
     warmup = WARMUP_DAYS[cfg["htf_timeframe"]]
     warmup_start = (pd.Timestamp(start) - pd.Timedelta(days=warmup)).strftime("%Y-%m-%d")

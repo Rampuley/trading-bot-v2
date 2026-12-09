@@ -1,10 +1,10 @@
 {
-  "engine": "mtf_5m",
-  "strategy": "mtf_auto",
-  "entry_timeframe": "5m",
-  "screen_timeframes": ["30m", "45m", "1h", "4h"],
+  "engine": "4h_compounding",
+  "strategy": "donchian_power",
   "timeframe": "4h",
   "htf_timeframe": "1D",
+  "entry_timeframe": "5m",
+  "screen_timeframes": ["30m", "45m", "1h", "4h"],
 
   "symbols": {
     "BTCUSDT": { "qty_step": 0.001, "min_qty": 0.001, "min_notional": 50, "tick_size": 0.1 },
@@ -14,22 +14,29 @@
     "XRPUSDT": { "qty_step": 0.1, "min_qty": 0.1, "min_notional": 5, "tick_size": 0.0001 }
   },
 
+  "risk": {
+    "risk_per_trade_pct": 2.0,
+    "max_leverage": 10,
+    "max_open_positions": 3,
+    "daily_loss_limit_r": 3,
+    "max_consecutive_losses": 3,
+    "max_margin_usdt": 5.0,
+    "min_leverage": 10,
+    "max_stop_roe_pct": 55.0,
+    "target_rr_for_leverage": 1.25
+  },
+
+  "exits": {
+    "take_profit_r": 3.5,
+    "partial_at_r": 1.2,
+    "partial_fraction": 0.5,
+    "breakeven_after_partial": true
+  },
+
   "screening": {
     "require_4h_alignment": true,
     "min_screen_score": 52.0,
     "min_aligned_tfs": 2
-  },
-
-  "risk": {
-    "max_margin_usdt": 5.0,
-    "risk_per_trade_pct": 1.0,
-    "min_leverage": 10,
-    "max_leverage": 35,
-    "max_stop_roe_pct": 55.0,
-    "target_rr_for_leverage": 1.25,
-    "max_open_positions": 2,
-    "daily_loss_limit_r": 3,
-    "max_consecutive_losses": 3
   },
 
   "roe_exits": {
@@ -41,13 +48,6 @@
     "max_hold_minutes": 360
   },
 
-  "exits": {
-    "take_profit_r": 3.5,
-    "partial_at_r": 1.2,
-    "partial_fraction": 0.5,
-    "breakeven_after_partial": true
-  },
-
   "costs": {
     "taker_fee_pct": 0.05,
     "slippage_pct": 0.02,
@@ -55,16 +55,16 @@
   },
 
   "backtest": {
-    "start": "2026-09-01",
+    "start": "2024-01-01",
     "end": "2026-11-30",
     "legacy_4h_start": "2024-01-01",
-    "initial_equity": 100,
+    "initial_equity": 1000,
     "in_sample_fraction": 0.7
   },
 
   "live": {
     "base_url": "https://testnet.binancefuture.com",
-    "check_every_sec": 20,
+    "check_every_sec": 30,
     "kline_5m_limit": 1000,
     "kline_4h_limit": 260,
     "kline_limit": 1500

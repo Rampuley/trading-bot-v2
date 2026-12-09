@@ -7,7 +7,7 @@
   <link rel="preconnect" href="https://fonts.googleapis.com">
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
   <link href="https://fonts.googleapis.com/css2?family=IBM+Plex+Sans:wght@400;500;600&family=JetBrains+Mono:wght@400;500;600&family=Space+Grotesk:wght@500;600;700&display=swap" rel="stylesheet">
-  <link rel="stylesheet" href="/style.css?v=4">
+  <link rel="stylesheet" href="/style.css?v=5">
 </head>
 <body>
   <div class="shell">
@@ -15,8 +15,8 @@
     <header class="masthead">
       <div class="brand-block">
         <div class="brand-title-row">
-          <h1>Meja Eksekusi MTF Auto</h1>
-          <span class="pill pill-strategy" id="cfg-pill">mtf_auto · entry 5m / screen 30m·45m·1h·4h</span>
+          <h1>Meja Eksekusi Donchian Power</h1>
+          <span class="pill pill-strategy" id="cfg-pill">donchian_power · 4h / filter 1D</span>
           <span class="pill" id="key-pill">Memeriksa koneksi...</span>
         </div>
         <p class="subtitle">Pantauan real-time kanal harga Binance Futures Testnet, rem risiko harian, dan rekam jejak laboratorium backtest.</p>
@@ -88,8 +88,8 @@
     <section class="radar-deck" aria-label="Radar kanal harga">
       <div class="deck-header">
         <div>
-          <h2>Radar Screening Multi-Timeframe (30m · 45m · 1h · 4h → Entry 5m)</h2>
-          <p class="deck-caption">Menilai keselarasan 4 timeframe &amp; analisis volume sebelum memilih setup terbaik pada candle 5 menit.</p>
+          <h2>Radar Donchian Power (30 Candle 4h · ADX Menanjak · Volume ≥ 1.2x)</h2>
+          <p class="deck-caption">Menangkap ekspansi tren 5 koin utama dengan compounding risiko 2,0% ekuitas per posisi (maks 3 posisi aktif).</p>
         </div>
         <div class="legend-inline">
           <span><i class="swatch swatch-low"></i>Batas bawah 30-bar</span>
@@ -137,7 +137,7 @@
             <h2>Pratinjau order berikutnya</h2>
             <span class="mono-tag" id="preview-sym-tag">BTCUSDT</span>
           </div>
-          <p class="side-caption" id="preview-caption">Margin maks $5, leverage otomatis (maks 35x), close dini ≥15% ROE bila batal, target 25–35% ROE.</p>
+          <p class="side-caption" id="preview-caption">Compounding risiko 2,0% ekuitas dari jarak SL 2×ATR, Partial TP 50% di +1.2R (geser BE), Target akhir +3.5R.</p>
           <div id="order-preview-box"></div>
         </div>
       </aside>
@@ -159,6 +159,6 @@
     </section>
   </div>
 
-  <script src="/app.js?v=4"></script>
+  <script src="/app.js?v=5"></script>
 </body>
 </html>

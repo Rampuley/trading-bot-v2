@@ -41,7 +41,35 @@ def _empty_output(df):
 
 
 # ---------------------------------------------------------------------------
-# 1) Trend Runner (High R:R & High Return: 100% posisi dikawal Chandelier Trail)
+# 1) Donchian Power (Juara Pertumbuhan +158%: Breakout 30-bar + ADX Menanjak + Vol 1.2x)
+# ---------------------------------------------------------------------------
+def donchian_power(df, htf="1D", lookback=30):
+    """Breakout penutupan 30 candle searah EMA200 harian, wajib disertai ekspansi
+    tenaga ADX(14) yang sedang menanjak dan lonjakan volume >= 1.2x rata-rata 20 candle."""
+    d = add_htf(df, htf)
+    d["atr"] = ind.atr(d, 14)
+    d["adx"] = ind.adx(d, 14)
+    prev_high = d["high"].shift(1).rolling(lookback).max()
+    prev_low = d["low"].shift(1).rolling(lookback).min()
+    vol_avg = d["volume"].rolling(20).mean()
+
+    adx_rising = d["adx"] > d["adx"].shift(2)
+    uptrend = d["htf_close"] > d["htf_ema200"]
+    downtrend = d["htf_close"] < d["htf_ema200"]
+
+    long_ok = uptrend & (d["close"] > prev_high) & (d["volume"] > 1.2 * vol_avg) & adx_rising
+    short_ok = downtrend & (d["close"] < prev_low) & (d["volume"] > 1.2 * vol_avg) & adx_rising
+
+    out = _empty_output(d)
+    out.loc[long_ok, "signal"] = 1
+    out.loc[long_ok, "stop"] = (d["close"] - 2.0 * d["atr"])[long_ok]
+    out.loc[short_ok, "signal"] = -1
+    out.loc[short_ok, "stop"] = (d["close"] + 2.0 * d["atr"])[short_ok]
+    return out
+
+
+# ---------------------------------------------------------------------------
+# 2) Trend Runner (High R:R & High Return: 100% posisi dikawal Chandelier Trail)
 # ---------------------------------------------------------------------------
 def trend_runner(df, htf="1D", lookback=20):
     """Breakout 20 candle searah EMA200 harian + volume di atas rata-rata,
@@ -305,6 +333,7 @@ def rsi_divergence(df, htf="1D"):
 
 
 STRATEGIES = {
+    "donchian_power": donchian_power,
     "trend_runner": trend_runner,
     "donchian_strict": donchian_strict,
     "donchian_breakout": donchian_breakout,

@@ -33,7 +33,8 @@ Pengujian dilakukan pada data resmi Binance USDT-M Futures (`BTCUSDT`, `ETHUSDT`
 
 | Strategi | Fokus Utama | Trade | Win Rate | Rata Menang | Rata Kalah | Expectancy (OOS) | Profit Factor | Kalah Beruntun Maks | Return Total | Max DD |
 |---|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|
-| **`donchian_strict`** *(default)* | **Defensif / Win Rate Tinggi** | 163 | **55.2%** | +1.19R | -1.06R | **+0.185R** *(+0.123R)* | **1.32** | **5** | **+29.1%** | **15.2%** |
+| **`donchian_power`** *(default)* | **Pertumbuhan Maksimal (+158%)** | 352 | **53.4%** | +1.23R | -1.05R | **+0.166R** *(+0.187R)* | **1.25** | **9** | **+158.0%** | **29.6%** |
+| **`donchian_strict`** | **Defensif / Win Rate Tinggi** | 163 | **55.2%** | +1.19R | -1.06R | **+0.185R** *(+0.123R)* | **1.32** | **5** | **+29.1%** | **15.2%** |
 | **`trend_runner`** | **Agresif / High R:R & Return** | 297 | 35.0% | **+2.32R** | -0.99R | +0.172R *(+0.104R)* | 1.20 | 21 | **+49.0%** | 23.9% |
 | **`donchian_breakout`** | **Seimbang (All-Rounder)** | 229 | 52.4% | +1.29R | -1.05R | +0.174R *(+0.109R)* | 1.30 | 8 | **+40.3%** | 16.0% |
 | `squeeze_breakout` | Kompresi Bollinger + Breakout | 169 | 49.1% | +1.18R | -1.05R | +0.043R *(-0.173R)* | 1.05 | 9 | +5.0% | 18.9% |
@@ -151,6 +152,11 @@ Untuk mencatat setiap pembaruan berikutnya secara rapi di GitHub, gunakan format
 ---
 
 ## Riwayat Pembaruan (Changelog)
+
+### Branch `scalp-v1.0` — 2026-12-09 (Opsi Pertumbuhan Maksimal `+158%`)
+- **Strategi Baru `donchian_power` (`strategies.py`):** Menambahkan syarat ekspansi tenaga **`ADX(14)` sedang menanjak** dibanding 2 candle sebelumnya serta **lonjakan volume `>= 1.2×`** rata-rata 20 candle di atas breakout 30 candle `4h` searah `EMA200` harian.
+- **Mesin Compounding `2,0%` pada 5 Koin (`4h_compounding`):** Mengaktifkan *compounding* risiko `2,0%` ekuitas per posisi pada `BTCUSDT`, `ETHUSDT`, `SOLUSDT`, `BNBUSDT`, dan `XRPUSDT` (maksimal `3` posisi bersamaan, leverage maks `10x` *Isolated*, Partial TP 50% di `+1.2R` -> geser SL ke *breakeven*, dan Target akhir `+3.5R`), menghasilkan pertumbuhan **`+158,0%`** (`$1.000 -> $2.580`, puncak `$2.944`) dengan Win Rate **`53,4%`** dan *expectancy Out-of-Sample* 2026 **`+0,187R`**.
+- **Sinkronisasi Live & Dashboard:** Menambahkan `open_compounding_trade` di `live.py` (memasang 3 order proteksi server sekaligus: `STOP_MARKET`, `TP1 50% @ +1.2R`, dan `TP2 @ +3.5R`) serta `compute_4h_power_radar` di `dashboard.py`.
 
 ### `v2.5.0` — 2026-12-09
 - **Kunci Kompas Arah `4h` (`require_4h_alignment: true`):** Mencegah pembukaan posisi *counter-trend* melawan tren besar `4h` (misalnya melarang `LONG` saat `4h` sedang *downtrend* kuat), sehingga seluruh pemicu intraday fokus mencari pantulan searah arus utama (*Sell-the-Rally* / *Buy-the-Dip* & *Liquidity Sweep*).
